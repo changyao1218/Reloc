@@ -1,58 +1,45 @@
-name: Build Reloc IPA
+name: Build IPA
 
 on:
-  workflow_dispatch:          # 手動觸發
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   build:
-    runs-on: macos-14         # 雲端 Mac
+    runs-on: macos-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      # ★ 關鍵：把 Secrets 還原成憑證檔
       - name: Restore MFi credentials
         run: |
           mkdir -p Reloc/Resources/MFi
           echo "${{ secrets.MFI_CERTIFICATE_P7B }}" | base64 -d > Reloc/Resources/MFi/certificate.p7b
           echo "${{ secrets.MFI_IDENTITY_PK8 }}" | base64 -d > Reloc/Resources/MFi/identity.pk8
-          echo "=== MFi files ==="
           ls -la Reloc/Resources/MFi/
-          # 簡單檢查大小
-          test -s Reloc/Resources/MFi/certificate.p7b || (echo "certificate.p7b empty" && exit 1)
-          test -s Reloc/Resources/MFi/identity.pk8 || (echo "identity.pk8 empty" && exit 1)
-          # 可選：印出 hash 方便核對
-          shasum -a 256 Reloc/Resources/MFi/certificate.p7b Reloc/Resources/MFi/identity.pk8
+          test -s Reloc/Resources/MFi/certificate.p7b
+          test -s Reloc/Resources/MFi/identity.pk8
 
-      - name: Generate Xcode project
+      - name: Generate project
         run: xcodegen generate
 
-      - name: Build unsigned Release
+      - name: Build
         run: |
           xcodebuild build \
-            -project Reloc.xcodeproj \
-            -scheme Reloc \
-            -configuration Release \
-            -sdk iphoneos \
+            -project Reloc.xcodeproj -scheme Reloc \
+            -configuration Release -sdk iphoneos \
             -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            | xcpretty || true
+            CODE_SIGNING_ALLOWED=NO
 
       - name: Package IPA
         run: |
-          rm -rf build/Payload
           mkdir -p build/Payload
           ditto build/DerivedData/Build/Products/Release-iphoneos/Reloc.app build/Payload/Reloc.app
-          (cd build && zip -qr Reloc.ipa Payload)
-          ls -lh build/Reloc.ipa
+          cd build && zip -qr Reloc.ipa Payload
 
-      - name: Upload unsigned IPA
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Reloc-unsigned-ipa
+          name: Reloc-ipa
           path: build/Reloc.ipa
-          retention-days: 7
