@@ -151,6 +151,10 @@ public final class RelocViewModel: ObservableObject {
     private var importedGPXWaypoints: [RouteWaypoint] = []
     private var cachedRouteMapPolyline: [CLLocationCoordinate2D] = []
     private var cachedRouteMapWaypoints: [CLLocationCoordinate2D] = []
+    /// 前往模式這一段要走的路徑（WGS-84），以及換算成地圖座標後的快取。
+    private var goToPathPoints: [RoutePoint] = []
+    private var cachedGoToMapPolyline: [CLLocationCoordinate2D] = []
+    private var cachedGoToMapWaypoints: [CLLocationCoordinate2D] = []
     public var isCurrentRouteFreehand: Bool {
         routeCreationMode == .freehand || !freehandBasePoints.isEmpty
     }
@@ -641,6 +645,7 @@ public final class RelocViewModel: ObservableObject {
     private func rebuildCachedRouteMapCoordinates() {
         cachedRouteMapPolyline = plannedRoutePoints.map { toMapCoordinate($0.coordinate) }
         cachedRouteMapWaypoints = routeWaypoints.map { toMapCoordinate($0.coordinate) }
+        rebuildGoToMapPath()
     }
 
     public var activeMapCoordinate: CLLocationCoordinate2D {
@@ -692,11 +697,19 @@ public final class RelocViewModel: ObservableObject {
     }
 
     public var routeMapPolylineCoordinates: [CLLocationCoordinate2D] {
+        // 前往模式：移動中畫出這一段的路徑。
+        if isGoToSessionActive {
+            return goToPhase == .moving ? cachedGoToMapPolyline : []
+        }
         guard controlMode == .route || isRouteSessionActive else { return [] }
         return cachedRouteMapPolyline
     }
 
     public var routeMapWaypointCoordinates: [CLLocationCoordinate2D] {
+        // 前往模式：移動中標出這一段的起點與目的地。
+        if isGoToSessionActive {
+            return goToPhase == .moving ? cachedGoToMapWaypoints : []
+        }
         guard controlMode == .route || isRouteSessionActive else { return [] }
         return cachedRouteMapWaypoints
     }
@@ -2203,6 +2216,8 @@ public final class RelocViewModel: ObservableObject {
             return
         }
         goToActiveLegIndex = leg
+        goToPathPoints = points
+        rebuildGoToMapPath()
         goToPhase = .moving
         trajectoryProgress = driver.initialProgress()
         pendingBackgroundTrajectoryProgress = nil
@@ -2212,6 +2227,8 @@ public final class RelocViewModel: ObservableObject {
 
     /// 這一段結束（到達或中止）：停在 `location`，回到停留狀態。
     private func finishGoToLeg(at location: TargetLocation) {
+        goToPathPoints = []
+        rebuildGoToMapPath()
         goToPhase = .idle
         goToDestination = nil
         targetLocation = TargetLocation(
@@ -2223,7 +2240,19 @@ public final class RelocViewModel: ObservableObject {
         persistRecoveryRecord()
     }
 
+    /// 把前往模式的路徑換算成目前地圖使用的座標（地圖來源或 GCJ-02 設定改變時也會重算）。
+    private func rebuildGoToMapPath() {
+        cachedGoToMapPolyline = goToPathPoints.map { toMapCoordinate($0.coordinate) }
+        if let first = goToPathPoints.first, let last = goToPathPoints.last, goToPathPoints.count >= 2 {
+            cachedGoToMapWaypoints = [toMapCoordinate(first.coordinate), toMapCoordinate(last.coordinate)]
+        } else {
+            cachedGoToMapWaypoints = []
+        }
+    }
+
     private func resetGoToState() {
+        goToPathPoints = []
+        rebuildGoToMapPath()
         isGoToSessionActive = false
         goToPhase = .idle
         goToDriver = nil

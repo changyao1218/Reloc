@@ -22,11 +22,11 @@ public enum LocationControlMode: String, CaseIterable, Codable, Identifiable, Se
         }
     }
 
-    /// 空字串代表不顯示圖示（前往模式依需求只顯示文字）。
+    /// 空字串代表不顯示圖示。
     public var systemImage: String {
         switch self {
         case .fixed: return "mappin.circle.fill"
-        case .goTo: return ""
+        case .goTo: return "figure.walk"
         case .route: return "point.filled.topleft.down.curvedto.point.bottomright.up"
         case .joystick: return "gamecontroller.fill"
         }
