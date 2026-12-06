@@ -40,7 +40,7 @@ targets:
     info:
       path: Reloc/Info.plist
       properties:
-        CFBundleDisplayName: Reloc
+        CFBundleDisplayName: 有毒的app
         CFBundleShortVersionString: "1.0.7"
         CFBundleVersion: "8"
         LSRequiresIPhoneOS: true
