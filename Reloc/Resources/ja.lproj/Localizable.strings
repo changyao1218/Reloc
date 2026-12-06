@@ -446,3 +446,22 @@
 "intent.start_coord.title" = "座標を指定して位置を開始";
 "intent.start_coord.desc" = "指定した緯度・経度（WGS-84 / GCJ-02 対応）で仮想 GPS を開始します。";
 "Locate at (${latitude}, ${longitude})" = "座標 (${latitude}, ${longitude}) に位置を設定";
+
+/* 前往模式 (Go To) */
+"mode.goto" = "移動";
+"goto.path.road" = "道路";
+"goto.path.straight" = "直線";
+"goto.button.set_start" = "出発地に設定";
+"goto.button.go" = "移動開始";
+"goto.button.halt" = "中止";
+"goto.button.end" = "シミュレーション終了";
+"goto.subtitle.pick_start" = "地図をタップして出発地を選択（最初の地点へは直接移動）";
+"goto.title.idle" = "ここで停止中";
+"goto.subtitle.idle" = "地図をタップして次の目的地を選択";
+"goto.subtitle.pending" = "約 %@";
+"goto.title.planning" = "ルートを計算中…";
+"goto.title.moving" = "移動中";
+"goto.subtitle.moving" = "残り %@";
+"goto.notice.road_fallback" = "道路ルートが見つからないため、直線で移動します";
+"goto.notice.partial_fallback" = "一部の区間は道路がないため直線で移動します";
+"goto.notice.other_session" = "他のモードでシミュレーション中です。先に終了してください";

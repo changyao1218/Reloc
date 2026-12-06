@@ -65,12 +65,18 @@ struct MapPickerView: View {
         horizontalSizeClass == .regular ? 520 : .infinity
     }
 
+    /// 前往模式：前往模擬進行中，或選在前往模式且沒有軌跡/搖桿模擬在跑。
+    private var isGoToMode: Bool {
+        viewModel.isGoToSessionActive
+            || (viewModel.controlMode == .goTo && !viewModel.isRouteSessionActive && !viewModel.isJoystickSessionActive)
+    }
+
     private var isRouteMode: Bool {
-        viewModel.controlMode == .route || viewModel.isRouteSessionActive
+        (viewModel.controlMode == .route && !viewModel.isGoToSessionActive) || viewModel.isRouteSessionActive
     }
 
     private var isJoystickMode: Bool {
-        viewModel.controlMode == .joystick || viewModel.isJoystickSessionActive
+        (viewModel.controlMode == .joystick && !viewModel.isGoToSessionActive) || viewModel.isJoystickSessionActive
     }
 
     private var hasSearchDropdown: Bool {
@@ -190,6 +196,8 @@ struct MapPickerView: View {
                 Group {
                     if viewModel.isFreehandDrawing && !viewModel.isRouteSessionActive {
                         compactFreehandDrawingCard
+                    } else if isGoToMode {
+                        goToControlCard
                     } else if isRouteMode {
                         routeControlCard
                     } else if isJoystickMode {
@@ -543,8 +551,10 @@ struct MapPickerView: View {
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: mode.systemImage)
-                            .font(.system(size: 11, weight: .bold))
+                        if !mode.systemImage.isEmpty {
+                            Image(systemName: mode.systemImage)
+                                .font(.system(size: 11, weight: .bold))
+                        }
                         Text(mode.title)
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
@@ -1384,6 +1394,313 @@ struct MapPickerView: View {
     }
 
     // MARK: - Bottom Trajectory / Route Control Card
+
+    // MARK: - 前往模式控制卡片
+
+    private var goToControlCard: some View {
+        let isActive = viewModel.isGoToSessionActive
+        let phase = viewModel.goToPhase
+        let isIdle = !isActive || phase == .idle
+        let liveProgress: TrajectoryProgress? = {
+            guard isActive, phase == .moving,
+                  let prog = viewModel.trajectoryProgress,
+                  prog.legIndex == viewModel.goToActiveLegIndex else { return nil }
+            return prog
+        }()
+
+        let cardInner = VStack(alignment: .leading, spacing: 10) {
+            sheetGrabber
+
+            // 標題列
+            HStack(alignment: .center, spacing: 10) {
+                if phase == .planning && isActive {
+                    ProgressView().controlSize(.small)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(goToHeaderTitle)
+                        .font(.subheadline.weight(.bold))
+                        .lineLimit(1)
+                    if !goToHeaderSubtitle.isEmpty {
+                        Text(goToHeaderSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                if isActive && phase == .idle && viewModel.pendingLocation != nil {
+                    Button {
+                        RelocTheme.hapticLight()
+                        viewModel.clearPendingSelection()
+                    } label: {
+                        Text(L10n.tr("common.cancel"))
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.secondary.opacity(0.12), in: Capsule())
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // 移動中的進度條
+            if let prog = liveProgress {
+                ProgressView(value: prog.progress)
+                    .tint(RelocTheme.emerald)
+            }
+
+            // 路徑方式：貼路 / 直線
+            HStack(spacing: 6) {
+                ForEach(GoToPathMode.allCases) { mode in
+                    goToChip(mode.title, selected: viewModel.goToPathMode == mode, disabled: !isIdle) {
+                        viewModel.goToPathMode = mode
+                    }
+                }
+            }
+
+            // 交通方式：步行 / 跑步 / 騎車 / 開車（移動中不能換）
+            if isIdle {
+                HStack(spacing: 6) {
+                    ForEach(RouteTransportPreset.allCases) { preset in
+                        goToChip(preset.title, selected: viewModel.routePreset == preset) {
+                            viewModel.routePreset = preset
+                        }
+                    }
+                }
+            }
+
+            // 速度（移動中也可以調整）
+            routeSpeedControlRow(liveSpeedMps: liveProgress?.currentSpeedMps)
+
+            // 擬真移動開關
+            HStack(spacing: 6) {
+                Button {
+                    RelocTheme.hapticLight()
+                    viewModel.routeRealisticMotionEnabled.toggle()
+                } label: {
+                    Text(L10n.tr("route.realistic.short"))
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            viewModel.routeRealisticMotionEnabled ? RelocTheme.emerald.opacity(0.16) : Color.secondary.opacity(0.10),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(viewModel.routeRealisticMotionEnabled ? RelocTheme.emerald : .secondary)
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 2)
+
+                if let distMeters = viewModel.distanceFromRealLocationMeters {
+                    distanceFromRealPill(distMeters)
+                }
+            }
+
+            if let notice = viewModel.goToNotice, isActive {
+                Text(notice)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            goToStatusBanners
+
+            // 主要按鈕
+            HStack(spacing: 10) {
+                if isActive {
+                    if phase == .idle {
+                        RelocPrimaryButton(
+                            title: L10n.tr("goto.button.go"),
+                            systemImage: "",
+                            gradient: RelocTheme.emeraldGradient,
+                            disabled: !viewModel.canGoToPendingDestination
+                        ) {
+                            viewModel.goToPendingDestination()
+                        }
+                    } else {
+                        RelocPrimaryButton(
+                            title: L10n.tr("goto.button.halt"),
+                            systemImage: "",
+                            gradient: LinearGradient(
+                                colors: [RelocTheme.amber, Color(red: 0.85, green: 0.48, blue: 0.08)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        ) {
+                            viewModel.haltGoTo()
+                        }
+                    }
+                    RelocPrimaryButton(
+                        title: L10n.tr("goto.button.end"),
+                        systemImage: "",
+                        gradient: RelocTheme.crimsonGradient
+                    ) {
+                        showStopConfirm = true
+                    }
+                } else if viewModel.snapshot.isRunning {
+                    RelocPrimaryButton(
+                        title: L10n.tr("goto.button.end"),
+                        systemImage: "",
+                        gradient: RelocTheme.crimsonGradient
+                    ) {
+                        showStopConfirm = true
+                    }
+                } else {
+                    RelocPrimaryButton(
+                        title: L10n.tr("goto.button.set_start"),
+                        systemImage: "",
+                        gradient: RelocTheme.accentGradient,
+                        disabled: !viewModel.canStartGoToSession
+                    ) {
+                        viewModel.startGoToSession()
+                    }
+                }
+            }
+        }
+        return Group {
+            if verticalSizeClass == .compact {
+                ScrollView(.vertical, showsIndicators: false) {
+                    cardInner
+                }
+                .frame(maxHeight: 220)
+                .relocGlassCard(cornerRadius: 24, padding: 14)
+            } else {
+                cardInner
+                    .relocGlassCard(cornerRadius: 24, padding: 14)
+            }
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color.clear)
+                .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .onTapGesture {}
+        }
+    }
+
+    /// 前往模式用的純文字選項按鈕。
+    private func goToChip(
+        _ title: String,
+        selected: Bool,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            RelocTheme.hapticLight()
+            action()
+        } label: {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6.5)
+                .background(selected ? RelocTheme.accent : Color.secondary.opacity(0.12), in: Capsule())
+                .foregroundStyle(selected ? Color.white : Color.primary)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.5 : 1.0)
+    }
+
+    private var goToHeaderTitle: String {
+        guard viewModel.isGoToSessionActive else {
+            if viewModel.snapshot.isRunning {
+                return L10n.tr("goto.notice.other_session")
+            }
+            return viewModel.selectedPlaceName
+        }
+        switch viewModel.goToPhase {
+        case .planning:
+            return L10n.tr("goto.title.planning")
+        case .moving:
+            return L10n.tr("goto.title.moving")
+        case .idle:
+            return viewModel.pendingLocation != nil ? viewModel.selectedPlaceName : L10n.tr("goto.title.idle")
+        }
+    }
+
+    private var goToHeaderSubtitle: String {
+        guard viewModel.isGoToSessionActive else {
+            return viewModel.snapshot.isRunning ? "" : L10n.tr("goto.subtitle.pick_start")
+        }
+        switch viewModel.goToPhase {
+        case .planning:
+            return viewModel.goToPathMode.title
+        case .moving:
+            guard let prog = viewModel.trajectoryProgress,
+                  prog.legIndex == viewModel.goToActiveLegIndex else { return "" }
+            let remaining = max(0.0, prog.totalDistanceMeters - prog.traveledMeters)
+            return L10n.format("goto.subtitle.moving", RouteGeometry.formatDistance(remaining))
+        case .idle:
+            if let pending = viewModel.pendingLocation,
+               let here = viewModel.trajectoryProgress?.currentLocation {
+                let meters = RouteGeometry.distanceMeters(
+                    lat1: here.latitude,
+                    lon1: here.longitude,
+                    lat2: pending.latitude,
+                    lon2: pending.longitude
+                )
+                return L10n.format("goto.subtitle.pending", RouteGeometry.formatDistance(meters))
+            }
+            return L10n.tr("goto.subtitle.idle")
+        }
+    }
+
+    @ViewBuilder
+    private var goToStatusBanners: some View {
+        if viewModel.locationAuthorizationStatus == .denied || viewModel.locationAuthorizationStatus == .restricted {
+            HStack(spacing: 8) {
+                Text(L10n.tr("map.permission.denied")).font(.caption.weight(.semibold))
+                Spacer()
+                Button(L10n.tr("common.enable")) {
+                    viewModel.openAppSettings()
+                }
+                .font(.caption.weight(.bold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(RelocTheme.crimson, in: Capsule())
+                .foregroundStyle(.white)
+            }
+            .padding(10)
+            .background(RelocTheme.crimson.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else if viewModel.isLocationReducedAccuracy {
+            HStack(spacing: 8) {
+                Text(L10n.tr("map.permission.reduced")).font(.caption.weight(.semibold))
+                Spacer()
+                Button(L10n.tr("common.enable")) {
+                    viewModel.openAppSettings()
+                }
+                .font(.caption.weight(.bold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(RelocTheme.amber, in: Capsule())
+                .foregroundStyle(.white)
+            }
+            .padding(10)
+            .background(RelocTheme.amber.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else if viewModel.snapshot.isRunning {
+            liveTriggerStatusBanner
+        } else if viewModel.isRestoringRealLocation {
+            restoreLocationStatusBanner
+        } else if viewModel.realLocationRestoredNotice {
+            Text(L10n.tr("map.restored.notice"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(RelocTheme.emerald)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(RelocTheme.emerald.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else if let err = viewModel.snapshot.lastError {
+            Text(L10n.format("map.last_error", err))
+                .font(.caption)
+                .foregroundStyle(RelocTheme.crimson)
+                .lineLimit(2)
+        }
+    }
 
     @ViewBuilder
     private var routeControlCard: some View {
@@ -2364,6 +2681,15 @@ struct MapPickerView: View {
     private func handleMapTap(_ coord: CLLocationCoordinate2D) {
         if isSearchFocused || hasSearchDropdown {
             dismissSearchOverlay()
+            return
+        }
+        if isGoToMode {
+            // 移動中或規劃路線中點地圖完全沒有反應，要等到達或按「中止」。
+            if viewModel.isGoToSessionActive && viewModel.goToPhase != .idle {
+                return
+            }
+            RelocTheme.hapticLight()
+            viewModel.selectLocationFromMap(coord)
             return
         }
         RelocTheme.hapticLight()
