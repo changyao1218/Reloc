@@ -6,6 +6,8 @@ import MapKit
 
 public enum LocationControlMode: String, CaseIterable, Codable, Identifiable, Sendable {
     case fixed
+    /// 前往模式：點地圖選目的地，從目前位置移動過去（貼路或直線），中止或到達後停在原地。
+    case goTo
     case route
     case joystick
 
@@ -14,18 +16,46 @@ public enum LocationControlMode: String, CaseIterable, Codable, Identifiable, Se
     public var title: String {
         switch self {
         case .fixed: return L10n.tr("mode.fixed")
+        case .goTo: return L10n.tr("mode.goto")
         case .route: return L10n.tr("mode.route")
         case .joystick: return L10n.tr("mode.joystick")
         }
     }
 
+    /// 空字串代表不顯示圖示。
     public var systemImage: String {
         switch self {
         case .fixed: return "mappin.circle.fill"
+        case .goTo: return "figure.walk"
         case .route: return "point.filled.topleft.down.curvedto.point.bottomright.up"
         case .joystick: return "gamecontroller.fill"
         }
     }
+}
+
+/// 前往模式的路徑方式。
+public enum GoToPathMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case road
+    case straight
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .road: return L10n.tr("goto.path.road")
+        case .straight: return L10n.tr("goto.path.straight")
+        }
+    }
+}
+
+/// 前往模式目前的狀態。
+public enum GoToPhase: Equatable, Sendable {
+    /// 停在原地，等待下一個目的地。
+    case idle
+    /// 正在計算貼路路線。
+    case planning
+    /// 正在移動中。
+    case moving
 }
 
 public enum RouteStopGoalKind: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -378,6 +408,8 @@ public struct TrajectoryProgress: Equatable, Sendable {
     public var isWaitingForStartLock: Bool
     public var isCompleted: Bool
     public var isReversing: Bool
+    /// 路段編號：前往模式每次換新目的地或中止都會加一，用來忽略舊路段遲到的進度回報。
+    public var legIndex: Int
 
     public init(
         currentLocation: TargetLocation,
@@ -394,7 +426,8 @@ public struct TrajectoryProgress: Equatable, Sendable {
         isBriefStopping: Bool = false,
         isWaitingForStartLock: Bool = true,
         isCompleted: Bool = false,
-        isReversing: Bool = false
+        isReversing: Bool = false,
+        legIndex: Int = 0
     ) {
         self.currentLocation = currentLocation
         self.traveledMeters = traveledMeters
@@ -411,6 +444,7 @@ public struct TrajectoryProgress: Equatable, Sendable {
         self.isWaitingForStartLock = isWaitingForStartLock
         self.isCompleted = isCompleted
         self.isReversing = isReversing
+        self.legIndex = legIndex
     }
 }
 
@@ -1380,13 +1414,16 @@ public enum FreehandRouteProcessor {
 public final class TrajectoryDriver: @unchecked Sendable {
     private let lock = NSLock()
 
-    private let points: [RoutePoint]
-    private let segmentLengths: [Double]
-    private let cumulativeDistances: [Double]
-    private let segmentBearings: [Double]
-    private let vertexTurnAngles: [Double]
-    public let totalDistanceMeters: Double
-    private let isClosedCircuit: Bool
+    // 路徑幾何資料：前往模式會在模擬進行中換成新路徑，所以用 var（只在 lock 內修改）。
+    private var points: [RoutePoint]
+    private var segmentLengths: [Double]
+    private var cumulativeDistances: [Double]
+    private var segmentBearings: [Double]
+    private var vertexTurnAngles: [Double]
+    public private(set) var totalDistanceMeters: Double
+    private var isClosedCircuit: Bool
+    /// 前往模式的路段編號，每次 retarget / haltInPlace 加一。
+    private var legIndex: Int = 0
 
     private var preset: RouteTransportPreset
     private var baseSpeedMps: Double
@@ -1635,6 +1672,162 @@ public final class TrajectoryDriver: @unchecked Sendable {
             nextBriefStopAtCumulativeMeters = cumulativeTraveledMeters + Self.nextBriefStopInterval(for: preset)
         }
         lock.unlock()
+    }
+
+    // MARK: - 前往模式（Go To）
+
+    /// 建立一個「停在某點」的引擎，給前往模式當作起點使用。
+    /// 內部用一條 1 公尺的短路徑，並直接標記為已完成，所以會一直停在 `location`。
+    public static func makeHolding(
+        at location: RoutePoint,
+        preset: RouteTransportPreset,
+        speedMetersPerSecond: Double,
+        realisticMotionEnabled: Bool,
+        briefStopsEnabled: Bool
+    ) -> TrajectoryDriver? {
+        let nudge = RouteGeometry.offset(
+            latitude: location.latitude,
+            longitude: location.longitude,
+            meters: 1.0,
+            bearingDegrees: 0.0
+        )
+        let second = RoutePoint(latitude: nudge.latitude, longitude: nudge.longitude, altitude: location.altitude)
+        guard let driver = TrajectoryDriver(
+            points: [location, second],
+            preset: preset,
+            speedMetersPerSecond: speedMetersPerSecond,
+            loopMode: .once,
+            realisticMotionEnabled: realisticMotionEnabled,
+            waitForStartLock: true,
+            initialProgress: 0.0,
+            targetTotalDistanceMeters: nil,
+            targetLaps: nil,
+            briefStopsEnabled: briefStopsEnabled
+        ) else { return nil }
+        driver.markHoldingAtStart()
+        return driver
+    }
+
+    private func markHoldingAtStart() {
+        lock.lock()
+        distanceAlongPath = 0.0
+        currentSpeedMps = 0.0
+        isCompleted = true
+        lock.unlock()
+    }
+
+    /// 目前的路段編號。
+    public func currentLegIndex() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return legIndex
+    }
+
+    /// 前往模式：換成一條新路徑，從靜止開始走，走到終點就停下（只走一次）。
+    /// 成功時回傳新的路段編號；路徑太短或無效時回傳 nil，原本的狀態不變。
+    @discardableResult
+    public func retarget(
+        points newPoints: [RoutePoint],
+        atMonotonicTime now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Int? {
+        guard let geometry = Self.buildGeometry(from: newPoints) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        points = geometry.points
+        segmentLengths = geometry.lengths
+        cumulativeDistances = geometry.cumulative
+        segmentBearings = geometry.bearings
+        vertexTurnAngles = geometry.turns
+        totalDistanceMeters = geometry.total
+        isClosedCircuit = false
+
+        loopMode = .once
+        targetTotalDistanceMeters = nil
+        targetLaps = nil
+        distanceAlongPath = 0.0
+        cumulativeTraveledMeters = 0.0
+        currentSpeedMps = 0.0
+        isCompleted = false
+        isReversing = false
+        isPaused = false
+        lapCount = 1
+        lateralOffsetMeters = 0.0
+        briefStopRemainingSeconds = 0.0
+        nextBriefStopAtCumulativeMeters = briefStopsEnabled ? Self.nextBriefStopInterval(for: preset) : nil
+        lastAdvanceTime = now
+        legIndex += 1
+        return legIndex
+    }
+
+    /// 前往模式：立刻停在目前所在的位置（不回到真實位置）。回傳停下的位置。
+    @discardableResult
+    public func haltInPlace() -> TargetLocation {
+        lock.lock()
+        defer { lock.unlock() }
+        currentSpeedMps = 0.0
+        briefStopRemainingSeconds = 0.0
+        isCompleted = true
+        legIndex += 1
+        let sample = sampleAtDistanceLocked(distanceAlongPath, reversing: isReversing)
+        lastEmittedLocation = TargetLocation(
+            latitude: sample.latitude,
+            longitude: sample.longitude,
+            altitude: sample.altitude,
+            speedKnots: 0.0,
+            courseDegrees: 0.0
+        )
+        return lastEmittedLocation
+    }
+
+    private struct PathGeometry {
+        let points: [RoutePoint]
+        let lengths: [Double]
+        let cumulative: [Double]
+        let bearings: [Double]
+        let turns: [Double]
+        let total: Double
+    }
+
+    /// 與 init 相同的路徑整理方式（去除重複點、計算各段長度、方位與轉彎角度），給 retarget 使用。
+    private static func buildGeometry(from rawPoints: [RoutePoint]) -> PathGeometry? {
+        var cleaned: [RoutePoint] = []
+        cleaned.reserveCapacity(rawPoints.count)
+        for pt in rawPoints {
+            if let prev = cleaned.last, RouteGeometry.distanceMeters(from: prev, to: pt) < 0.25 {
+                continue
+            }
+            cleaned.append(pt)
+        }
+        guard cleaned.count >= 2 else { return nil }
+
+        let segCount = cleaned.count - 1
+        var lengths = [Double](repeating: 0, count: segCount)
+        var cumulative = [Double](repeating: 0, count: cleaned.count)
+        var bearings = [Double](repeating: 0, count: segCount)
+        var running = 0.0
+        for i in 0..<segCount {
+            let len = RouteGeometry.distanceMeters(from: cleaned[i], to: cleaned[i + 1])
+            lengths[i] = len
+            running += len
+            cumulative[i + 1] = running
+            bearings[i] = RouteGeometry.bearingDegrees(from: cleaned[i], to: cleaned[i + 1])
+        }
+        guard running > 0.5 else { return nil }
+
+        var turns = [Double](repeating: 0, count: cleaned.count)
+        if cleaned.count >= 3 {
+            for i in 1..<(cleaned.count - 1) {
+                turns[i] = RouteGeometry.turnAngleDegrees(from: bearings[i - 1], to: bearings[i])
+            }
+        }
+        return PathGeometry(
+            points: cleaned,
+            lengths: lengths,
+            cumulative: cumulative,
+            bearings: bearings,
+            turns: turns,
+            total: running
+        )
     }
 
     /// Advances the trajectory smoothly to `now` (monotonic uptime seconds) and returns the next NMEA target.
@@ -2029,7 +2222,8 @@ public final class TrajectoryDriver: @unchecked Sendable {
             isBriefStopping: briefStopRemainingSeconds > 0,
             isWaitingForStartLock: isWaitingForStartLock,
             isCompleted: isCompleted,
-            isReversing: isReversing
+            isReversing: isReversing,
+            legIndex: legIndex
         )
     }
 }

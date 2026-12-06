@@ -446,3 +446,22 @@
 "intent.start_coord.title" = "指定座標定位";
 "intent.start_coord.desc" = "依自訂經緯度（支援 WGS-84 與 GCJ-02）啟動虛擬外設定位，適合自動化與 NFC 連動。";
 "Locate at (${latitude}, ${longitude})" = "定位至座標 (${latitude}, ${longitude})";
+
+/* 前往模式 (Go To) */
+"mode.goto" = "前往";
+"goto.path.road" = "貼路";
+"goto.path.straight" = "直線";
+"goto.button.set_start" = "設為起點";
+"goto.button.go" = "前往";
+"goto.button.halt" = "中止";
+"goto.button.end" = "結束模擬";
+"goto.subtitle.pick_start" = "點地圖選起點，第一個地點會直接跳過去";
+"goto.title.idle" = "已停留在此處";
+"goto.subtitle.idle" = "點地圖選擇下一個目的地";
+"goto.subtitle.pending" = "距離約 %@";
+"goto.title.planning" = "正在規劃路線…";
+"goto.title.moving" = "前往中";
+"goto.subtitle.moving" = "剩餘 %@";
+"goto.notice.road_fallback" = "找不到可用的道路路線，已改走直線";
+"goto.notice.partial_fallback" = "部分路段找不到道路，該段改走直線";
+"goto.notice.other_session" = "其他模式正在模擬中，請先結束";

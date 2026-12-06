@@ -446,3 +446,22 @@
 "intent.start_coord.title" = "指定坐标定位";
 "intent.start_coord.desc" = "按自定义经纬度（支持 WGS-84 与 GCJ-02）启动虚拟外设定位，适合自动化与 NFC 联动。";
 "Locate at (${latitude}, ${longitude})" = "定位到坐标 (${latitude}, ${longitude})";
+
+/* 前往模式 (Go To) */
+"mode.goto" = "前往";
+"goto.path.road" = "贴路";
+"goto.path.straight" = "直线";
+"goto.button.set_start" = "设为起点";
+"goto.button.go" = "前往";
+"goto.button.halt" = "中止";
+"goto.button.end" = "结束模拟";
+"goto.subtitle.pick_start" = "点地图选起点，第一个地点会直接跳过去";
+"goto.title.idle" = "已停留在此处";
+"goto.subtitle.idle" = "点地图选择下一个目的地";
+"goto.subtitle.pending" = "距离约 %@";
+"goto.title.planning" = "正在规划路线…";
+"goto.title.moving" = "前往中";
+"goto.subtitle.moving" = "剩余 %@";
+"goto.notice.road_fallback" = "找不到可用的道路路线，已改走直线";
+"goto.notice.partial_fallback" = "部分路段找不到道路，该段改走直线";
+"goto.notice.other_session" = "其他模式正在模拟中，请先结束";

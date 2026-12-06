@@ -135,8 +135,10 @@ struct RelocPrimaryButton: View {
             action()
         } label: {
             HStack(spacing: 7) {
-                Image(systemName: systemImage)
-                    .font(.subheadline.weight(.bold))
+                if !systemImage.isEmpty {
+                    Image(systemName: systemImage)
+                        .font(.subheadline.weight(.bold))
+                }
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)

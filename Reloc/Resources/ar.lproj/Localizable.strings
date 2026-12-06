@@ -446,3 +446,22 @@
 "intent.start_coord.title" = "بدء الموقع عند الإحداثيات";
 "intent.start_coord.desc" = "حقن GPS افتراضي عند خط عرض وطول مخصصين (يدعم WGS-84 وGCJ-02)، مثالي لاختصارات وأتمتة NFC.";
 "Locate at (${latitude}, ${longitude})" = "تحديد الموقع عند (${latitude}, ${longitude})";
+
+/* 前往模式 (Go To) */
+"mode.goto" = "انتقال";
+"goto.path.road" = "الطرق";
+"goto.path.straight" = "مستقيم";
+"goto.button.set_start" = "تعيين البداية";
+"goto.button.go" = "انطلق";
+"goto.button.halt" = "إيقاف";
+"goto.button.end" = "إنهاء المحاكاة";
+"goto.subtitle.pick_start" = "اضغط على الخريطة لاختيار نقطة البداية؛ يتم الانتقال إلى أول نقطة مباشرة";
+"goto.title.idle" = "متوقف هنا";
+"goto.subtitle.idle" = "اضغط على الخريطة لاختيار الوجهة التالية";
+"goto.subtitle.pending" = "على بعد حوالي %@";
+"goto.title.planning" = "جارٍ تخطيط المسار…";
+"goto.title.moving" = "في الطريق";
+"goto.subtitle.moving" = "متبقٍ %@";
+"goto.notice.road_fallback" = "لم يتم العثور على مسار طرق؛ سيتم التحرك بخط مستقيم";
+"goto.notice.partial_fallback" = "بعض الأجزاء بلا طرق؛ سيتم استخدام خطوط مستقيمة لها";
+"goto.notice.other_session" = "هناك وضع آخر قيد المحاكاة. أنهِه أولاً";

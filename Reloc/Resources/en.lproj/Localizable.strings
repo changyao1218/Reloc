@@ -446,3 +446,22 @@
 "intent.start_coord.title" = "Start Location at Coordinates";
 "intent.start_coord.desc" = "Inject virtual GPS at custom latitude and longitude (supports WGS-84 and GCJ-02), ideal for Shortcuts and NFC automations.";
 "Locate at (${latitude}, ${longitude})" = "Locate at (${latitude}, ${longitude})";
+
+/* 前往模式 (Go To) */
+"mode.goto" = "Go To";
+"goto.path.road" = "Roads";
+"goto.path.straight" = "Straight";
+"goto.button.set_start" = "Set Start";
+"goto.button.go" = "Go";
+"goto.button.halt" = "Halt";
+"goto.button.end" = "End Simulation";
+"goto.subtitle.pick_start" = "Tap the map to pick a start; the first point is placed directly";
+"goto.title.idle" = "Stopped here";
+"goto.subtitle.idle" = "Tap the map to pick the next destination";
+"goto.subtitle.pending" = "About %@ away";
+"goto.title.planning" = "Planning route…";
+"goto.title.moving" = "On the way";
+"goto.subtitle.moving" = "%@ remaining";
+"goto.notice.road_fallback" = "No road route found; moving in a straight line";
+"goto.notice.partial_fallback" = "Some segments have no road; those use straight lines";
+"goto.notice.other_session" = "Another mode is simulating. End it first.";

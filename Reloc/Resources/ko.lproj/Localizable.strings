@@ -446,3 +446,22 @@
 "intent.start_coord.title" = "지정 좌표로 위치 시작";
 "intent.start_coord.desc" = "원하는 위도·경도(WGS-84 / GCJ-02 지원)로 가상 GPS를 시작합니다.";
 "Locate at (${latitude}, ${longitude})" = "좌표 (${latitude}, ${longitude})로 위치 설정";
+
+/* 前往模式 (Go To) */
+"mode.goto" = "이동";
+"goto.path.road" = "도로";
+"goto.path.straight" = "직선";
+"goto.button.set_start" = "출발점 설정";
+"goto.button.go" = "이동";
+"goto.button.halt" = "중지";
+"goto.button.end" = "시뮬레이션 종료";
+"goto.subtitle.pick_start" = "지도를 탭해 출발점을 선택하세요 (첫 지점은 바로 이동)";
+"goto.title.idle" = "이곳에 멈춤";
+"goto.subtitle.idle" = "지도를 탭해 다음 목적지를 선택하세요";
+"goto.subtitle.pending" = "약 %@";
+"goto.title.planning" = "경로 계산 중…";
+"goto.title.moving" = "이동 중";
+"goto.subtitle.moving" = "%@ 남음";
+"goto.notice.road_fallback" = "도로 경로를 찾지 못해 직선으로 이동합니다";
+"goto.notice.partial_fallback" = "일부 구간은 도로가 없어 직선으로 이동합니다";
+"goto.notice.other_session" = "다른 모드가 시뮬레이션 중입니다. 먼저 종료하세요";

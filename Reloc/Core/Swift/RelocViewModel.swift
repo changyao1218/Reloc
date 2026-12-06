@@ -151,6 +151,10 @@ public final class RelocViewModel: ObservableObject {
     private var importedGPXWaypoints: [RouteWaypoint] = []
     private var cachedRouteMapPolyline: [CLLocationCoordinate2D] = []
     private var cachedRouteMapWaypoints: [CLLocationCoordinate2D] = []
+    /// 前往模式這一段要走的路徑（WGS-84），以及換算成地圖座標後的快取。
+    private var goToPathPoints: [RoutePoint] = []
+    private var cachedGoToMapPolyline: [CLLocationCoordinate2D] = []
+    private var cachedGoToMapWaypoints: [CLLocationCoordinate2D] = []
     public var isCurrentRouteFreehand: Bool {
         routeCreationMode == .freehand || !freehandBasePoints.isEmpty
     }
@@ -235,6 +239,34 @@ public final class RelocViewModel: ObservableObject {
     @Published public var routeStartProgress: Double = 0.0
     @Published public var trajectoryProgress: TrajectoryProgress?
     @Published public var isRouteSessionActive = false
+
+    // MARK: - 前往模式（Go To）State
+    /// 前往模式的模擬是否正在進行（從「設為起點」到「結束模擬」之間都是 true）。
+    @Published public var isGoToSessionActive = false
+    /// 前往模式目前的狀態：停留中 / 規劃路線中 / 移動中。
+    @Published public private(set) var goToPhase: GoToPhase = .idle
+    /// 前往模式的路徑方式（貼路 / 直線），會記住上次的選擇。
+    @Published public var goToPathMode: GoToPathMode = RelocViewModel.loadSavedGoToPathMode() {
+        didSet { UserDefaults.standard.set(goToPathMode.rawValue, forKey: Self.goToPathModeKey) }
+    }
+    nonisolated private static let goToPathModeKey = "reloc.goto.pathMode"
+    nonisolated private static func loadSavedGoToPathMode() -> GoToPathMode {
+        let raw = UserDefaults.standard.string(forKey: goToPathModeKey) ?? ""
+        return GoToPathMode(rawValue: raw) ?? .road
+    }
+    /// 這一段要前往的目的地（移動中顯示用）。
+    @Published public private(set) var goToDestination: TargetLocation?
+    /// 貼路規劃失敗、改走直線等提示。
+    @Published public private(set) var goToNotice: String?
+    /// 目前這一段的路段編號，用來忽略舊路段遲到的進度回報。
+    @Published public private(set) var goToActiveLegIndex: Int = 0
+    private var goToDriver: TrajectoryDriver?
+    private var goToPlanningTask: Task<Void, Never>?
+
+    /// 由移動引擎（TrajectoryDriver）驅動的模擬：軌跡模式或前往模式。
+    public var isTrajectoryDrivenSession: Bool {
+        isRouteSessionActive || isGoToSessionActive
+    }
 
     // MARK: - Joystick (Free-Roam) Simulation State
     @Published public var joystickSpeedMps: Double {
@@ -613,10 +645,11 @@ public final class RelocViewModel: ObservableObject {
     private func rebuildCachedRouteMapCoordinates() {
         cachedRouteMapPolyline = plannedRoutePoints.map { toMapCoordinate($0.coordinate) }
         cachedRouteMapWaypoints = routeWaypoints.map { toMapCoordinate($0.coordinate) }
+        rebuildGoToMapPath()
     }
 
     public var activeMapCoordinate: CLLocationCoordinate2D {
-        if isRouteSessionActive, let loc = trajectoryProgress?.currentLocation {
+        if isTrajectoryDrivenSession, let loc = trajectoryProgress?.currentLocation {
             return toMapCoordinate(CLLocationCoordinate2D(latitude: loc.latitude, longitude: loc.longitude))
         }
         if isJoystickSessionActive, let loc = joystickProgress?.currentLocation {
@@ -637,6 +670,9 @@ public final class RelocViewModel: ObservableObject {
     /// during trajectory simulation, joystick motion, or route start preview.
     public var activeHeadingDegrees: Double? {
         if isRouteSessionActive, let prog = trajectoryProgress {
+            return prog.bearingDegrees
+        }
+        if isGoToSessionActive, goToPhase == .moving, let prog = trajectoryProgress {
             return prog.bearingDegrees
         }
         if isJoystickSessionActive, let prog = joystickProgress {
@@ -661,11 +697,19 @@ public final class RelocViewModel: ObservableObject {
     }
 
     public var routeMapPolylineCoordinates: [CLLocationCoordinate2D] {
+        // 前往模式：移動中畫出這一段的路徑。
+        if isGoToSessionActive {
+            return goToPhase == .moving ? cachedGoToMapPolyline : []
+        }
         guard controlMode == .route || isRouteSessionActive else { return [] }
         return cachedRouteMapPolyline
     }
 
     public var routeMapWaypointCoordinates: [CLLocationCoordinate2D] {
+        // 前往模式：移動中標出這一段的起點與目的地。
+        if isGoToSessionActive {
+            return goToPhase == .moving ? cachedGoToMapWaypoints : []
+        }
         guard controlMode == .route || isRouteSessionActive else { return [] }
         return cachedRouteMapWaypoints
     }
@@ -683,7 +727,7 @@ public final class RelocViewModel: ObservableObject {
     }
 
     public var currentLiveCoordinateSummary: TargetLocation {
-        if isRouteSessionActive, let loc = trajectoryProgress?.currentLocation {
+        if isTrajectoryDrivenSession, let loc = trajectoryProgress?.currentLocation {
             return loc
         }
         if isJoystickSessionActive, let loc = joystickProgress?.currentLocation {
@@ -1138,7 +1182,7 @@ public final class RelocViewModel: ObservableObject {
     @discardableResult
     public func importGPXFile(from url: URL) -> Bool {
         defer { cleanupImportedCopyIfOwned(url) }
-        guard !isRouteSessionActive && !isJoystickSessionActive else {
+        guard !isTrajectoryDrivenSession && !isJoystickSessionActive else {
             alertMessage = L10n.tr("gpx.error.stop_session_first")
             return false
         }
@@ -1529,6 +1573,10 @@ public final class RelocViewModel: ObservableObject {
         address: String? = nil,
         resolveAltitude: Bool = false
     ) {
+        // 前往模式移動中（或規劃路線中）不接受新的地點，要等到達或按「中止」。
+        if isGoToSessionActive && goToPhase != .idle {
+            return
+        }
         if snapshot.isRunning {
             // Keep active reported location unchanged until user taps "更新到此位置".
             pendingLocation = wgsLoc
@@ -2005,6 +2053,215 @@ public final class RelocViewModel: ObservableObject {
         )
     }
 
+    // MARK: - 前往模式（Go To）
+
+    /// 前往模式可以按「設為起點」的條件：已選好地點、沒有其他模擬在跑。
+    public var canStartGoToSession: Bool {
+        mfiSigner != nil && !snapshot.isRunning
+    }
+
+    /// 前往模式可以按「前往」的條件：停留中，而且已在地圖上點了下一個目的地。
+    public var canGoToPendingDestination: Bool {
+        isGoToSessionActive && goToPhase == .idle && pendingLocation != nil
+    }
+
+    /// 第一次出發：把目前選的地點直接設為起點（像定格模式一樣跳過去），開始模擬並停在那裡。
+    public func startGoToSession(durationOverrideSeconds: TimeInterval? = nil) {
+        guard !snapshot.isRunning else { return }
+        isFreehandDrawing = false
+        if let pending = pendingLocation {
+            targetLocation = pending
+            pendingLocation = nil
+        }
+        let start = RoutePoint(
+            latitude: targetLocation.latitude,
+            longitude: targetLocation.longitude,
+            altitude: targetLocation.altitude
+        )
+        guard let driver = TrajectoryDriver.makeHolding(
+            at: start,
+            preset: routePreset,
+            speedMetersPerSecond: routeSpeedMps,
+            realisticMotionEnabled: routeRealisticMotionEnabled,
+            briefStopsEnabled: routeBriefStopsEnabled
+        ) else { return }
+
+        controlMode = .goTo
+        isRouteSessionActive = false
+        isJoystickSessionActive = false
+        joystickProgress = nil
+        joystickCruiseLocked = false
+        pendingBackgroundJoystickProgress = nil
+
+        goToPlanningTask?.cancel()
+        goToPlanningTask = nil
+        goToDriver = driver
+        goToPhase = .idle
+        goToDestination = nil
+        goToNotice = nil
+        goToActiveLegIndex = driver.currentLegIndex()
+        isGoToSessionActive = true
+        trajectoryProgress = driver.initialProgress()
+        pendingBackgroundTrajectoryProgress = nil
+
+        recordRecent(name: selectedPlaceName, subtitle: selectedPlaceAddress, location: targetLocation)
+        persistRecoveryRecord()
+        startSessionInternal(
+            mode: .send,
+            trajectoryDriver: driver,
+            joystickDriver: nil,
+            durationOverrideSeconds: durationOverrideSeconds
+        )
+    }
+
+    /// 停留中按「前往」：從目前停留的位置，往地圖上選的目的地移動（貼路或直線）。
+    public func goToPendingDestination() {
+        guard isGoToSessionActive,
+              goToPhase == .idle,
+              let driver = goToDriver,
+              let destination = pendingLocation else { return }
+
+        let here = driver.currentTargetLocation()
+        let fromPoint = RoutePoint(latitude: here.latitude, longitude: here.longitude, altitude: here.altitude)
+        let toPoint = RoutePoint(
+            latitude: destination.latitude,
+            longitude: destination.longitude,
+            altitude: destination.altitude
+        )
+        pendingLocation = nil
+        cancelElevationResolution()
+
+        // 目的地就在腳邊（1 公尺內），不用移動。
+        guard RouteGeometry.distanceMeters(from: fromPoint, to: toPoint) >= 1.0 else { return }
+
+        goToDestination = destination
+        goToNotice = nil
+
+        switch goToPathMode {
+        case .straight:
+            beginGoToLeg(points: [fromPoint, toPoint])
+        case .road:
+            goToPhase = .planning
+            let preset = routePreset
+            let gcj02 = gcj02CorrectionEnabled
+            let waypoints = [
+                RouteWaypoint(name: "start", latitude: fromPoint.latitude, longitude: fromPoint.longitude, altitude: fromPoint.altitude),
+                RouteWaypoint(name: "destination", latitude: toPoint.latitude, longitude: toPoint.longitude, altitude: toPoint.altitude)
+            ]
+            goToPlanningTask?.cancel()
+            goToPlanningTask = Task { @MainActor [weak self] in
+                let result = await RoadRoutePlanner.planRoute(
+                    waypoints: waypoints,
+                    preset: preset,
+                    loopMode: .once,
+                    gcj02CorrectionEnabled: gcj02
+                )
+                guard !Task.isCancelled,
+                      let self,
+                      self.isGoToSessionActive,
+                      self.goToPhase == .planning else { return }
+                self.goToPlanningTask = nil
+
+                // 道路路線的頭尾不一定剛好在起點、目的地上，補上頭尾，避免出發時瞬間跳到馬路上。
+                var path = result.points
+                if let first = path.first, RouteGeometry.distanceMeters(from: fromPoint, to: first) > 0.5 {
+                    path.insert(fromPoint, at: 0)
+                }
+                if let last = path.last, RouteGeometry.distanceMeters(from: last, to: toPoint) > 0.5 {
+                    path.append(toPoint)
+                }
+                if path.count < 2 {
+                    path = [fromPoint, toPoint]
+                }
+
+                if !result.usedRoadRouting {
+                    self.goToNotice = L10n.tr("goto.notice.road_fallback")
+                } else if result.usedStraightFallback {
+                    self.goToNotice = L10n.tr("goto.notice.partial_fallback")
+                }
+                self.beginGoToLeg(points: path)
+            }
+        }
+    }
+
+    /// 移動中或規劃路線中按「中止」：停在當下的位置，模擬繼續，等待下一個目的地。
+    public func haltGoTo() {
+        guard isGoToSessionActive else { return }
+        switch goToPhase {
+        case .idle:
+            return
+        case .planning:
+            goToPlanningTask?.cancel()
+            goToPlanningTask = nil
+            goToPhase = .idle
+            goToDestination = nil
+        case .moving:
+            guard let driver = goToDriver else {
+                goToPhase = .idle
+                return
+            }
+            let stoppedAt = driver.haltInPlace()
+            goToActiveLegIndex = driver.currentLegIndex()
+            trajectoryProgress = driver.initialProgress()
+            pendingBackgroundTrajectoryProgress = nil
+            finishGoToLeg(at: stoppedAt)
+        }
+    }
+
+    private func beginGoToLeg(points: [RoutePoint]) {
+        guard let driver = goToDriver,
+              let leg = driver.retarget(points: points) else {
+            goToPhase = .idle
+            goToDestination = nil
+            return
+        }
+        goToActiveLegIndex = leg
+        goToPathPoints = points
+        rebuildGoToMapPath()
+        goToPhase = .moving
+        trajectoryProgress = driver.initialProgress()
+        pendingBackgroundTrajectoryProgress = nil
+        // 叫醒模擬迴圈，讓新路線立刻開始走。
+        session?.setTrajectoryPaused(false)
+    }
+
+    /// 這一段結束（到達或中止）：停在 `location`，回到停留狀態。
+    private func finishGoToLeg(at location: TargetLocation) {
+        goToPathPoints = []
+        rebuildGoToMapPath()
+        goToPhase = .idle
+        goToDestination = nil
+        targetLocation = TargetLocation(
+            latitude: location.latitude,
+            longitude: location.longitude,
+            altitude: location.altitude
+        )
+        reverseGeocode(wgsLocation: targetLocation)
+        persistRecoveryRecord()
+    }
+
+    /// 把前往模式的路徑換算成目前地圖使用的座標（地圖來源或 GCJ-02 設定改變時也會重算）。
+    private func rebuildGoToMapPath() {
+        cachedGoToMapPolyline = goToPathPoints.map { toMapCoordinate($0.coordinate) }
+        if let first = goToPathPoints.first, let last = goToPathPoints.last, goToPathPoints.count >= 2 {
+            cachedGoToMapWaypoints = [toMapCoordinate(first.coordinate), toMapCoordinate(last.coordinate)]
+        } else {
+            cachedGoToMapWaypoints = []
+        }
+    }
+
+    private func resetGoToState() {
+        goToPathPoints = []
+        rebuildGoToMapPath()
+        isGoToSessionActive = false
+        goToPhase = .idle
+        goToDriver = nil
+        goToDestination = nil
+        goToNotice = nil
+        goToPlanningTask?.cancel()
+        goToPlanningTask = nil
+    }
+
     public func updateJoystickInput(magnitude: Double, headingDegrees: Double?) {
         guard isJoystickSessionActive else { return }
         session?.setJoystickVector(magnitude: magnitude, headingDegrees: headingDegrees)
@@ -2031,6 +2288,7 @@ public final class RelocViewModel: ObservableObject {
             alertMessage = L10n.tr("error.mfi_unavailable")
             isRouteSessionActive = false
             trajectoryProgress = nil
+            resetGoToState()
             isJoystickSessionActive = false
             joystickProgress = nil
             return
@@ -2114,6 +2372,7 @@ public final class RelocViewModel: ObservableObject {
                         self.pendingBackgroundJoystickProgress = nil
                         self.isRouteSessionActive = false
                         self.trajectoryProgress = nil
+                        self.resetGoToState()
                         self.isJoystickSessionActive = false
                         self.joystickProgress = nil
                         self.joystickCruiseLocked = false
@@ -2152,6 +2411,13 @@ public final class RelocViewModel: ObservableObject {
                         self.trajectoryProgress = progress
                     } else {
                         self.pendingBackgroundTrajectoryProgress = progress
+                    }
+                    // 前往模式：這一段走到終點就自動停下，等待下一個目的地。
+                    if self.isGoToSessionActive,
+                       self.goToPhase == .moving,
+                       progress.legIndex == self.goToActiveLegIndex,
+                       progress.isCompleted {
+                        self.finishGoToLeg(at: progress.currentLocation)
                     }
                 }
             },
@@ -2215,6 +2481,7 @@ public final class RelocViewModel: ObservableObject {
         pendingBackgroundJoystickProgress = nil
         isRouteSessionActive = false
         trajectoryProgress = nil
+        resetGoToState()
         isJoystickSessionActive = false
         joystickProgress = nil
         joystickCruiseLocked = false
@@ -2666,7 +2933,7 @@ public final class RelocViewModel: ObservableObject {
             } else {
                 movedMeters = 0.0
             }
-            let moveFloorMeters = (isRouteSessionActive || isJoystickSessionActive) ? 0.5 : 1.5
+            let moveFloorMeters = (isTrajectoryDrivenSession || isJoystickSessionActive) ? 0.5 : 1.5
             if movedMeters >= moveFloorMeters {
                 consecutiveVertAccIncreases = 0
             } else if telemetry.verticalAccuracy >= 0, let prevVert = lastAccessoryVerticalAccuracy {
@@ -2689,7 +2956,7 @@ public final class RelocViewModel: ObservableObject {
         // Use the live (unthrottled) progress while backgrounded so high-speed driving/cycling
         // doesn't fall back to a stale foreground speed and falsely trigger lock loss.
         let maxDistanceMeters: Double
-        if isRouteSessionActive {
+        if isTrajectoryDrivenSession {
             let waitingForLock = session?.isTrajectoryWaitingForLock() ?? true
             let liveProg = pendingBackgroundTrajectoryProgress ?? trajectoryProgress
             if waitingForLock {
@@ -3176,6 +3443,7 @@ public final class RelocViewModel: ObservableObject {
         pendingBackgroundJoystickProgress = nil
         isRouteSessionActive = false
         trajectoryProgress = nil
+        resetGoToState()
         isJoystickSessionActive = false
         joystickProgress = nil
         joystickCruiseLocked = false
@@ -3204,7 +3472,7 @@ public final class RelocViewModel: ObservableObject {
         let displaySubtitle = (subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? String(format: "%.5f, %.5f", wgsLocation.latitude, wgsLocation.longitude)
 
-        if snapshot.isRunning && !isRouteSessionActive && !isJoystickSessionActive {
+        if snapshot.isRunning && !isTrajectoryDrivenSession && !isJoystickSessionActive {
             selectedPlaceName = displayName
             selectedPlaceAddress = displaySubtitle
             pendingLocation = wgsLocation
