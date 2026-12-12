@@ -99,7 +99,14 @@ public final class AccessoryLocationSession {
     private var telemetrySynthesizer = NMEATelemetrySynthesizer()
 
     public let locationBox: LiveLocationBox
-    private let trajectoryDriver: TrajectoryDriver?
+    /// 軌跡驅動器可以在連線中途換上或拿掉（定位 ⇄ 前往模式切換時不用中斷連線）。
+    private let driverLock = NSLock()
+    private var attachedTrajectoryDriver: TrajectoryDriver?
+    private var trajectoryDriver: TrajectoryDriver? {
+        driverLock.lock()
+        defer { driverLock.unlock() }
+        return attachedTrajectoryDriver
+    }
     private let joystickDriver: JoystickDriver?
     private let onEvent: EventCallback
     private let onSnapshot: SnapshotCallback
@@ -130,7 +137,7 @@ public final class AccessoryLocationSession {
         self.id = id
         self.locationBox = LiveLocationBox(initialLocation)
         self.microJitterEnabled = microJitterEnabled
-        self.trajectoryDriver = trajectoryDriver
+        self.attachedTrajectoryDriver = trajectoryDriver
         self.joystickDriver = joystickDriver
         self.onEvent = onEvent
         self.onSnapshot = onSnapshot
@@ -279,6 +286,40 @@ public final class AccessoryLocationSession {
         fastBurstUntil = max(fastBurstUntil, Self.monotonicNow + burstSeconds)
         let sock = activeSocket
         stateLock.unlock()
+        sock?.nudge()
+    }
+
+    /// 連線中換上軌跡驅動器（定位 → 前往）。系統已鎖定外設定位時，直接放開起點鎖，不用重新等鎖定。
+    public func attachTrajectoryDriver(_ driver: TrajectoryDriver) {
+        driverLock.lock()
+        attachedTrajectoryDriver = driver
+        driverLock.unlock()
+        stateLock.lock()
+        let confirmed = coreLocationConfirmed
+        let sock = activeSocket
+        stateLock.unlock()
+        if confirmed, driver.releaseStartLock() {
+            emitEvent("trajectory_lock_released")
+        }
+        emitEvent("trajectory_driver_attached")
+        sock?.nudge()
+    }
+
+    /// 連線中拿掉軌跡驅動器（前往 → 定位），停在驅動器目前的位置。
+    public func detachTrajectoryDriver() {
+        driverLock.lock()
+        let old = attachedTrajectoryDriver
+        attachedTrajectoryDriver = nil
+        driverLock.unlock()
+        if let old {
+            var here = old.currentTargetLocation()
+            here.speedKnots = 0.0
+            locationBox.set(here)
+        }
+        stateLock.lock()
+        let sock = activeSocket
+        stateLock.unlock()
+        emitEvent("trajectory_driver_detached")
         sock?.nudge()
     }
 

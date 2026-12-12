@@ -544,10 +544,20 @@ struct MapPickerView: View {
             // 搖桿模式先隱藏（程式碼保留，之後重排模式時再清掉）
             ForEach(LocationControlMode.allCases.filter { $0 != .joystick }) { mode in
                 let selected = viewModel.controlMode == mode
+                // 前往模式正在移動（或規劃路線）時，要先中止才能換模式。
+                let locked = viewModel.isGoToSessionActive && viewModel.goToPhase != .idle && mode != .goTo
                 Button {
-                    guard viewModel.controlMode != mode else { return }
+                    guard viewModel.controlMode != mode, !locked else { return }
                     RelocTheme.hapticLight()
                     withAnimation(.easeInOut(duration: 0.18)) {
+                        // 模擬中切換：不中斷連線，從目前位置接著用。
+                        if mode == .goTo, viewModel.switchRunningFixedSessionToGoTo() {
+                            return
+                        }
+                        if mode != .goTo, viewModel.isGoToSessionActive {
+                            viewModel.switchIdleGoToSessionToFixed()
+                            if mode == .fixed { return }
+                        }
                         viewModel.controlMode = mode
                     }
                 } label: {
@@ -569,6 +579,8 @@ struct MapPickerView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .disabled(locked)
+                .opacity(locked ? 0.45 : 1.0)
             }
         }
         .padding(3)
