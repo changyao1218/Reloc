@@ -675,6 +675,18 @@ struct MapPickerView: View {
                 }
             }
             .accessibilityLabel(viewModel.snapshot.isRunning ? L10n.tr("map.pin.active") : L10n.tr("tab.location"))
+
+            // 結束並恢復：模擬中才出現，按下去先跳確認視窗。
+            if viewModel.snapshot.isRunning {
+                MapHUDIconButton(
+                    systemName: "stop.fill",
+                    isActive: true,
+                    activeColor: RelocTheme.crimson
+                ) {
+                    showStopConfirm = true
+                }
+                .accessibilityLabel(L10n.tr("map.button.stop_restore"))
+            }
         }
     }
 
@@ -1162,13 +1174,6 @@ struct MapPickerView: View {
                             viewModel.applyPendingLocationUpdate()
                         }
                     }
-                    RelocPrimaryButton(
-                        title: L10n.tr("map.button.stop_restore"),
-                        systemImage: "stop.fill",
-                        gradient: RelocTheme.crimsonGradient
-                    ) {
-                        showStopConfirm = true
-                    }
                 } else {
                     RelocPrimaryButton(
                         title: L10n.tr("map.button.start"),
@@ -1350,13 +1355,6 @@ struct MapPickerView: View {
                             : RelocTheme.emeraldGradient
                     ) {
                         viewModel.toggleJoystickCruiseLock()
-                    }
-                    RelocPrimaryButton(
-                        title: L10n.tr("map.button.stop_restore"),
-                        systemImage: "stop.fill",
-                        gradient: RelocTheme.crimsonGradient
-                    ) {
-                        showStopConfirm = true
                     }
                 } else {
                     RelocPrimaryButton(
@@ -1554,20 +1552,14 @@ struct MapPickerView: View {
                             viewModel.haltGoTo()
                         }
                     }
-                    RelocPrimaryButton(
-                        title: L10n.tr("goto.button.end"),
-                        systemImage: "",
-                        gradient: RelocTheme.crimsonGradient
-                    ) {
-                        showStopConfirm = true
-                    }
                 } else if viewModel.snapshot.isRunning {
                     RelocPrimaryButton(
-                        title: L10n.tr("goto.button.end"),
+                        title: "從目前位置開始前往",
                         systemImage: "",
-                        gradient: RelocTheme.crimsonGradient
+                        gradient: RelocTheme.accentGradient,
+                        disabled: viewModel.isRouteSessionActive
                     ) {
-                        showStopConfirm = true
+                        viewModel.switchRunningFixedSessionToGoTo()
                     }
                 } else {
                     RelocPrimaryButton(
@@ -2161,13 +2153,6 @@ struct MapPickerView: View {
                         gradient: isPaused ? RelocTheme.emeraldGradient : LinearGradient(colors: [RelocTheme.amber, Color(red: 0.85, green: 0.48, blue: 0.08)], startPoint: .topLeading, endPoint: .bottomTrailing)
                     ) {
                         viewModel.toggleTrajectoryPause()
-                    }
-                    RelocPrimaryButton(
-                        title: L10n.tr("map.button.stop_restore"),
-                        systemImage: "stop.fill",
-                        gradient: RelocTheme.crimsonGradient
-                    ) {
-                        showStopConfirm = true
                     }
                 } else {
                     RelocPrimaryButton(
