@@ -541,7 +541,8 @@ struct MapPickerView: View {
 
     private var modeTogglePill: some View {
         HStack(spacing: 3) {
-            ForEach(LocationControlMode.allCases) { mode in
+            // 搖桿模式先隱藏（程式碼保留，之後重排模式時再清掉）
+            ForEach(LocationControlMode.allCases.filter { $0 != .joystick }) { mode in
                 let selected = viewModel.controlMode == mode
                 Button {
                     guard viewModel.controlMode != mode else { return }
