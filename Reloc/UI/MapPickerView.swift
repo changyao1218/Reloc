@@ -486,6 +486,9 @@ struct MapPickerView: View {
     @ViewBuilder
     private var topStatusRow: some View {
         if viewModel.snapshot.isRunning {
+            VStack(alignment: .leading, spacing: 7) {
+            // 模擬中也顯示模式切換，切換時不中斷連線。
+            modeTogglePill
             HStack(spacing: 8) {
                 statusPillButton
                 Spacer(minLength: 4)
@@ -528,6 +531,7 @@ struct MapPickerView: View {
                 .background(.regularMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7))
             }
+            }
         } else {
             VStack(alignment: .leading, spacing: 7) {
                 modeTogglePill
@@ -545,7 +549,9 @@ struct MapPickerView: View {
             ForEach(LocationControlMode.allCases.filter { $0 != .joystick }) { mode in
                 let selected = viewModel.controlMode == mode
                 // 前往模式正在移動（或規劃路線）時，要先中止才能換模式。
-                let locked = viewModel.isGoToSessionActive && viewModel.goToPhase != .idle && mode != .goTo
+                // 軌跡正在跑時也一樣，要先結束軌跡。
+                let locked = (viewModel.isGoToSessionActive && viewModel.goToPhase != .idle && mode != .goTo)
+                    || (viewModel.isRouteSessionActive && mode != .route)
                 Button {
                     guard viewModel.controlMode != mode, !locked else { return }
                     RelocTheme.hapticLight()
