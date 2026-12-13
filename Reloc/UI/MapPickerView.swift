@@ -564,6 +564,7 @@ struct MapPickerView: View {
             VStack(alignment: .leading, spacing: 7) {
             // 模擬中也顯示模式切換，切換時不中斷連線。
             modeTogglePill
+            cooldownCountdownPill
             HStack(spacing: 8) {
                 statusPillButton
                 Spacer(minLength: 4)
@@ -610,9 +611,47 @@ struct MapPickerView: View {
         } else {
             VStack(alignment: .leading, spacing: 7) {
                 modeTogglePill
+                cooldownCountdownPill
                 HStack {
                     statusPillButton
                     Spacer()
+                }
+            }
+        }
+    }
+
+    /// 模式列下面中間的冷卻倒數小框：只顯示「還要等多久」，算到現在的位置；倒數完就消失，按了沒反應。
+    @ViewBuilder
+    private var cooldownCountdownPill: some View {
+        if cooldownTimer.lastAction != nil {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let live = viewModel.currentLiveCoordinateSummary
+                let remain = cooldownTimer.remainingSeconds(
+                    toLatitude: live.latitude,
+                    longitude: live.longitude,
+                    now: context.date
+                ) ?? 0
+                if remain > 0 {
+                    HStack {
+                        Spacer(minLength: 0)
+                        HStack(spacing: 5) {
+                            Image(systemName: "hourglass")
+                                .font(.caption2.weight(.bold))
+                            Text(CooldownTimer.format(seconds: remain))
+                                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(RelocTheme.amber)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(RelocTheme.amber.opacity(0.45), lineWidth: 0.8))
+                        .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                        .environment(\.layoutDirection, .leftToRight)
+                        Spacer(minLength: 0)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("冷卻還要等 \(CooldownTimer.format(seconds: remain))")
                 }
             }
         }
