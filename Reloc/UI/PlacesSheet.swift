@@ -627,7 +627,7 @@ struct PlacesSheet: View {
                     onSelect(last)
                 }
             }
-        } else if viewModel.controlMode == .multiGoTo {
+        } else if viewModel.controlMode == .multiGoTo && viewModel.isGoToSessionActive {
             // 多點前往：收藏或最近的地點直接加成下一個圖釘。
             let mapCoord = viewModel.toMapCoordinate(CLLocationCoordinate2D(latitude: fav.latitude, longitude: fav.longitude))
             viewModel.addMultiGoToPin(fromMapCoordinate: mapCoord)
@@ -1224,7 +1224,7 @@ struct PlacesSheet: View {
                     onSelect(last)
                 }
             }
-        } else if viewModel.controlMode == .multiGoTo {
+        } else if viewModel.controlMode == .multiGoTo && viewModel.isGoToSessionActive {
             // 多點前往：收藏或最近的地點直接加成下一個圖釘。
             let mapCoord = viewModel.toMapCoordinate(CLLocationCoordinate2D(latitude: item.latitude, longitude: item.longitude))
             viewModel.addMultiGoToPin(fromMapCoordinate: mapCoord)

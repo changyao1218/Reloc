@@ -92,7 +92,9 @@ struct MapPickerView: View {
 
     /// 地圖上要不要顯示「選取中」的黃色圖釘（多點前往用編號圖釘，手繪時也不用）。
     private var showsPendingPin: Bool {
-        !(isRouteMode || viewModel.isJoystickSessionActive || isMultiGoToMode || viewModel.isStandaloneFreehandEditing)
+        // 多點前往還沒設起點時，選起點用黃色圖釘；設好以後改用編號圖釘。
+        let multiPlacingPins = isMultiGoToMode && viewModel.isGoToSessionActive
+        return !(isRouteMode || viewModel.isJoystickSessionActive || multiPlacingPins || viewModel.isStandaloneFreehandEditing)
     }
 
     private var isRouteMode: Bool {
@@ -1738,8 +1740,18 @@ struct MapPickerView: View {
                     ) {
                         viewModel.abortGoTo()
                     }
+                } else if isMulti && !viewModel.snapshot.isRunning && viewModel.multiGoToSavedRoute == nil {
+                    // 多點、還沒模擬：跟單點一樣先選起點，按「設為起點」飛過去
+                    RelocPrimaryButton(
+                        title: L10n.tr("goto.button.set_start"),
+                        systemImage: "",
+                        gradient: RelocTheme.accentGradient,
+                        disabled: !viewModel.canStartGoToSession
+                    ) {
+                        viewModel.setMultiGoToStart()
+                    }
                 } else if isMulti {
-                    // 多點：停著時按「出發」（模擬中從目前位置出發，還沒模擬就從第 1 點開始）
+                    // 多點：停著時按「出發」，從目前位置照順序走過每個點（收藏路線會先飛到起點）
                     RelocPrimaryButton(
                         title: viewModel.multiGoToSavedRoute != nil
                             ? "飛到起點並出發"
@@ -1937,6 +1949,9 @@ struct MapPickerView: View {
         if let route = viewModel.multiGoToSavedRoute {
             return route.name
         }
+        if !viewModel.isGoToSessionActive {
+            return viewModel.snapshot.isRunning ? L10n.tr("goto.notice.other_session") : viewModel.selectedPlaceName
+        }
         let count = viewModel.multiGoToPins.count
         return count == 0 ? "點地圖放圖釘" : "已排 \(count) 個點"
     }
@@ -1953,6 +1968,9 @@ struct MapPickerView: View {
         if let route = viewModel.multiGoToSavedRoute {
             return "收藏路線 · \(RouteGeometry.formatDistance(route.totalDistanceMeters)) · 出發時先飛到起點"
         }
+        if !viewModel.isGoToSessionActive {
+            return viewModel.snapshot.isRunning ? "" : "先點地圖選起點，按「設為起點」飛過去，再放圖釘"
+        }
         let count = viewModel.multiGoToPins.count
         let maxPins = RelocViewModel.multiGoToMaxPins
         if count == 0 {
@@ -1961,10 +1979,7 @@ struct MapPickerView: View {
         if count >= maxPins {
             return "已經 \(maxPins) 個點（上限）"
         }
-        if !viewModel.snapshot.isRunning && count < 2 {
-            return "\(count)/\(maxPins) · 還沒模擬時第 1 點是起點，至少要 2 個點"
-        }
-        return "\(count)/\(maxPins) · 照順序走過每個點"
+        return "\(count)/\(maxPins) · 從目前位置照順序走過每個點"
     }
 
     @ViewBuilder
@@ -3001,8 +3016,8 @@ struct MapPickerView: View {
             if viewModel.isGoToSessionActive && viewModel.goToPhase != .idle {
                 return
             }
-            if isMultiGoToMode {
-                // 多點前往：點一下就放一個編號圖釘。
+            if isMultiGoToMode && viewModel.isGoToSessionActive {
+                // 多點前往（起點設好以後）：點一下就放一個編號圖釘。
                 if viewModel.addMultiGoToPin(fromMapCoordinate: coord) {
                     RelocTheme.hapticLight()
                 } else {

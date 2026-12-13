@@ -2476,7 +2476,8 @@ public final class RelocViewModel: ObservableObject {
     /// 點地圖加一個編號圖釘。滿 20 個或出發後不能加，回傳 false。
     @discardableResult
     public func addMultiGoToPin(fromMapCoordinate mapCoord: CLLocationCoordinate2D) -> Bool {
-        guard canEditMultiGoToPlan else { return false }
+        // 要先「設為起點」開始模擬，才放得了圖釘（跟單點前往一樣）。
+        guard canEditMultiGoToPlan, isGoToSessionActive else { return false }
         if multiGoToSavedRouteID != nil {
             // 原本選的是收藏路線：改成自己排圖釘。
             multiGoToSavedRouteID = nil
@@ -2546,16 +2547,20 @@ public final class RelocViewModel: ObservableObject {
         controlMode = .multiGoTo
     }
 
-    /// 多點前往可以按「出發」的條件。
+    /// 多點前往可以按「出發」的條件：選了收藏路線，或已設好起點且至少放了一個圖釘。
     public var canStartMultiGoTo: Bool {
         guard mfiSigner != nil, canEditMultiGoToPlan else { return false }
         if multiGoToSavedRoute != nil { return true }
-        if isGoToSessionActive || snapshot.isRunning {
-            // 模擬中：從目前位置出發，至少要一個點。
-            return !multiGoToPins.isEmpty
+        return (isGoToSessionActive || snapshot.isRunning) && !multiGoToPins.isEmpty
+    }
+
+    /// 多點前往還沒模擬時：跟單點一樣，把點地圖選的地點設為起點，直接飛過去開始模擬，停在那裡。
+    public func setMultiGoToStart() {
+        guard !snapshot.isRunning else { return }
+        startGoToSession()
+        if isGoToSessionActive {
+            controlMode = .multiGoTo
         }
-        // 還沒模擬：第一個點當起點，至少要兩個點。
-        return multiGoToPins.count >= 2
     }
 
     /// 多點前往出發：照順序走過每個圖釘（或跑收藏路線）。
@@ -2595,22 +2600,14 @@ public final class RelocViewModel: ObservableObject {
             return
         }
 
-        // 圖釘：模擬中從目前位置出發；還沒模擬就從第 1 點開始。
+        // 圖釘：從目前的位置（設好的起點，或走到的地方）出發，照順序走過每個點。
         var stops = multiGoToPins
-        guard !stops.isEmpty else { return }
-        if !snapshot.isRunning {
-            guard stops.count >= 2 else { return }
-            let first = stops[0]
-            selectedPlaceName = "多點前往"
-            selectedPlaceAddress = "\(stops.count) 個點"
-            beginHoldingGoToSession(at: TargetLocation(latitude: first.latitude, longitude: first.longitude, altitude: first.altitude))
-        } else {
-            guard ensureGoToSessionForMulti(), let driver = goToDriver else { return }
-            let here = driver.currentTargetLocation()
-            let start = RouteWaypoint(name: "start", latitude: here.latitude, longitude: here.longitude, altitude: here.altitude)
-            if RouteGeometry.distanceMeters(from: start.routePoint, to: stops[0].routePoint) >= 1.0 {
-                stops.insert(start, at: 0)
-            }
+        guard !stops.isEmpty, snapshot.isRunning else { return }
+        guard ensureGoToSessionForMulti(), let driver = goToDriver else { return }
+        let here = driver.currentTargetLocation()
+        let start = RouteWaypoint(name: "start", latitude: here.latitude, longitude: here.longitude, altitude: here.altitude)
+        if RouteGeometry.distanceMeters(from: start.routePoint, to: stops[0].routePoint) >= 1.0 {
+            stops.insert(start, at: 0)
         }
         guard stops.count >= 2 else { return }
 
