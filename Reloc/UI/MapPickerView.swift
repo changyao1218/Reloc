@@ -1883,24 +1883,67 @@ struct MapPickerView: View {
         return parts.joined(separator: " · ")
     }
 
-    /// 移動中顯示：走一次顯示剩餘距離，迴圈顯示第幾圈、走了多遠。
+    /// 移動中顯示：走一次顯示剩餘距離，迴圈顯示第幾圈、走了多遠；後面接「還要多久」。
     private func goToMovingSubtitle(_ prog: TrajectoryProgress) -> String {
         let pausedPrefix = prog.isPaused ? "已暫停 · " : ""
+        var text: String
         if viewModel.goToActiveLoopMode == .once && prog.targetTotalDistanceMeters == nil {
             let remaining = max(0.0, prog.totalDistanceMeters - prog.traveledMeters)
-            return pausedPrefix + L10n.format("goto.subtitle.moving", RouteGeometry.formatDistance(remaining))
-        }
-        var text = pausedPrefix + "已走 \(RouteGeometry.formatDistance(prog.cumulativeTraveledMeters))"
-        if let goal = prog.targetTotalDistanceMeters {
-            text += " / \(RouteGeometry.formatDistance(goal))"
-        }
-        if viewModel.goToActiveLoopMode != .once {
-            text += " · 第 \(prog.lapCount) 圈"
-            if let laps = prog.targetLaps {
-                text += " / \(laps)"
+            text = pausedPrefix + L10n.format("goto.subtitle.moving", RouteGeometry.formatDistance(remaining))
+        } else {
+            text = pausedPrefix + "已走 \(RouteGeometry.formatDistance(prog.cumulativeTraveledMeters))"
+            if let goal = prog.targetTotalDistanceMeters {
+                text += " / \(RouteGeometry.formatDistance(goal))"
+            }
+            if viewModel.goToActiveLoopMode != .once {
+                text += " · 第 \(prog.lapCount) 圈"
+                if let laps = prog.targetLaps {
+                    text += " / \(laps)"
+                }
             }
         }
+        if let seconds = goToRemainingSeconds(prog) {
+            text += " · 還要 \(RouteGeometry.formatETA(seconds: seconds))"
+        }
         return text
+    }
+
+    /// 前往還要多久（秒）：剩下的距離 ÷ 速度。
+    /// 速度取「現在的速度」和「設定的速度」比較快的那個，起步或轉彎減速時數字才不會暴增；
+    /// 改設定速度就會跟著變。繞圈、來回沒有停止目標時沒有終點，回傳 nil（不顯示）。
+    private func goToRemainingSeconds(_ prog: TrajectoryProgress) -> Double? {
+        guard !prog.isCompleted, let meters = goToRemainingMeters(prog) else { return nil }
+        let speed = max(0.3, max(prog.currentSpeedMps, viewModel.routeSpeedMps))
+        return max(0.0, meters) / speed
+    }
+
+    /// 到停下來還要走多遠（公尺）；沒有終點時回傳 nil。
+    private func goToRemainingMeters(_ prog: TrajectoryProgress) -> Double? {
+        let total = prog.totalDistanceMeters
+        let along = min(total, max(0.0, prog.traveledMeters))
+        // 里程目標：不管哪種迴圈，都走到目標里程就停（走一次時也可能先到終點）。
+        if let goal = prog.targetTotalDistanceMeters {
+            let toGoal = max(0.0, goal - prog.cumulativeTraveledMeters)
+            if viewModel.goToActiveLoopMode == .once {
+                return min(toGoal, max(0.0, total - along))
+            }
+            return toGoal
+        }
+        switch viewModel.goToActiveLoopMode {
+        case .once:
+            return max(0.0, total - along)
+        case .loop:
+            // 繞圈：剩下這一圈 + 之後還沒走的圈。
+            guard let laps = prog.targetLaps else { return nil }
+            let lapsLeftAfterThis = Double(max(0, laps - prog.lapCount))
+            return (total - along) + lapsLeftAfterThis * total
+        case .roundTrip:
+            // 來回：一圈 = 去 + 回。去程中還要走完去程再整段回來；回程中只剩回到起點。
+            guard let laps = prog.targetLaps else { return nil }
+            let thisLap = prog.isReversing ? along : (total - along) + total
+            let lapsLeftAfterThis = Double(max(0, laps - prog.lapCount))
+            return thisLap + lapsLeftAfterThis * 2.0 * total
+        }
     }
 
     /// 前往模式用的純文字選項按鈕。
