@@ -625,7 +625,7 @@ struct MapPickerView: View {
     private var cooldownCountdownPill: some View {
         if cooldownTimer.lastAction != nil {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                let live = viewModel.currentLiveCoordinateSummary
+                let live = viewModel.cooldownReferenceLocation
                 let remain = cooldownTimer.remainingSeconds(
                     toLatitude: live.latitude,
                     longitude: live.longitude,

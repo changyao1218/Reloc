@@ -8,9 +8,9 @@ struct CooldownSheet: View {
 
     @State private var kmText = ""
 
-    /// 要前往的點：有選取中的點就用它，否則用目前位置。
+    /// 要前往的點：有選取中的點就用它，否則用目前位置（模擬中的位置，沒模擬時是真實位置）。
     private var destination: TargetLocation {
-        viewModel.pendingLocation ?? viewModel.targetLocation
+        viewModel.pendingLocation ?? viewModel.cooldownReferenceLocation
     }
 
     private var hasPendingDestination: Bool {
@@ -38,7 +38,7 @@ struct CooldownSheet: View {
     private var countdownSection: some View {
         Section {
             if let rec = cooldown.lastAction {
-                LabeledContent("上次動作", value: rec.date.formatted(date: .omitted, time: .shortened))
+                LabeledContent("上次離開", value: rec.date.formatted(date: .omitted, time: .shortened))
 
                 if let km = cooldown.distanceKm(toLatitude: destination.latitude, longitude: destination.longitude) {
                     LabeledContent(hasPendingDestination ? "到選取點距離" : "目前位置距離", value: formatKm(km))
@@ -70,17 +70,9 @@ struct CooldownSheet: View {
                     }
                 }
             } else {
-                Text("還沒有記錄動作。在目前位置完成動作後，按下面的按鈕開始計時。")
+                Text("還沒有紀錄。瞬移的時候會自動記下離開的位置和時間，開始計時。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            }
-
-            Button {
-                RelocTheme.hapticMedium()
-                let loc = viewModel.targetLocation
-                cooldown.recordAction(latitude: loc.latitude, longitude: loc.longitude)
-            } label: {
-                Label("我剛在目前位置完成動作", systemImage: "flag.checkered")
             }
 
             if cooldown.lastAction != nil {
@@ -93,7 +85,7 @@ struct CooldownSheet: View {
         } header: {
             Text("倒數計時")
         } footer: {
-            Text("在地圖上點一個新地點（還沒確認前往前），這裡就會算出從上次動作的位置過去要等多久。")
+            Text("每次瞬移（更新到此位置、設為起點、飛到路線起點、結束模擬）都會自動記下離開那一刻的位置和時間；走路不算。在地圖上點一個新地點，這裡會先算出過去要等多久。")
         }
     }
 

@@ -89,10 +89,10 @@ struct ToolsSheet: View {
 
     private var cooldownSubtitle: String {
         guard let rec = cooldown.lastAction else {
-            return "記下動作時間，算出移動到下一個點要等多久"
+            return "瞬移時自動計時，算出到下一個點要等多久"
         }
         let time = rec.date.formatted(date: .omitted, time: .shortened)
-        return "上次動作 \(time)"
+        return "上次離開 \(time)"
     }
 
     private func toolRow(

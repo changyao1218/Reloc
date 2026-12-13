@@ -1687,6 +1687,10 @@ public final class RelocViewModel: ObservableObject {
 
     public func applyPendingLocationUpdate() {
         guard let pending = pendingLocation else { return }
+        // 冷卻：從目前位置瞬移過去，離開的這一刻開始計時。
+        if snapshot.isRunning {
+            recordCooldownDeparture(from: currentLiveCoordinateSummary, to: pending)
+        }
         let wasConfirmed = isAccessoryLocationConfirmed
         targetLocation = pending
         pendingLocation = nil
@@ -2597,6 +2601,8 @@ public final class RelocViewModel: ObservableObject {
             )
             guard beginGoToLeg(points: path, loopMode: loop, targetDistance: goalDistance, targetLaps: goalLaps, isMulti: true) else { return }
             if jump > 30.0 {
+                // 冷卻：從目前位置瞬移到路線起點，離開的這一刻開始計時。
+                recordCooldownDeparture(from: here, to: startLoc)
                 didTeleportGoToDriver(driver)
             }
             return
@@ -2839,6 +2845,41 @@ public final class RelocViewModel: ObservableObject {
         }
     }
 
+    // MARK: - 冷卻計時：瞬移時自動記錄
+
+    /// 已知的真實位置（沒有就回傳 nil）。
+    private var bestKnownRealLocation: TargetLocation? {
+        if let cached = lastKnownRealLocation {
+            return cached
+        }
+        if let latest = coreLocation.latest, latest.isProducedByAccessory == false {
+            return TargetLocation(latitude: latest.latitude, longitude: latest.longitude, altitude: latest.altitude)
+        }
+        return nil
+    }
+
+    /// 冷卻倒數要算到的位置：模擬中是現在的模擬位置（走路也跟著更新），沒在模擬時是真實位置。
+    public var cooldownReferenceLocation: TargetLocation {
+        if snapshot.isRunning {
+            return currentLiveCoordinateSummary
+        }
+        return bestKnownRealLocation ?? targetLocation
+    }
+
+    /// 瞬移離開 `from` 的最後一刻：自動記成「在那裡完成動作，時間是現在」。
+    /// 走路（前往模式移動）不會呼叫這裡，所以走路不算冷卻。距離不到 30 公尺不算瞬移。
+    private func recordCooldownDeparture(from: TargetLocation?, to: TargetLocation?) {
+        guard let from else { return }
+        if let to {
+            let meters = RouteGeometry.distanceMeters(
+                lat1: from.latitude, lon1: from.longitude,
+                lat2: to.latitude, lon2: to.longitude
+            )
+            guard meters >= 30.0 else { return }
+        }
+        CooldownTimer.shared.recordAction(latitude: from.latitude, longitude: from.longitude)
+    }
+
     public func updateJoystickInput(magnitude: Double, headingDegrees: Double?) {
         guard isJoystickSessionActive else { return }
         session?.setJoystickVector(magnitude: magnitude, headingDegrees: headingDegrees)
@@ -2885,6 +2926,11 @@ public final class RelocViewModel: ObservableObject {
             }
             recordRecent(name: selectedPlaceName, subtitle: selectedPlaceAddress, location: targetLocation)
             persistRecoveryRecord()
+        }
+        // 冷卻：從真實位置瞬移到模擬起點。剛結束上一段模擬時（捷徑直接換點）已經記過離開的位置，就不再蓋掉。
+        let justRecorded = CooldownTimer.shared.lastAction.map { abs($0.date.timeIntervalSinceNow) < 10.0 } ?? false
+        if !justRecorded {
+            recordCooldownDeparture(from: bestKnownRealLocation, to: targetLocation)
         }
         interruptedSession = nil
 
@@ -3050,6 +3096,10 @@ public final class RelocViewModel: ObservableObject {
     }
 
     public func stopAndRestore() {
+        // 冷卻：結束模擬就是從模擬位置瞬移回真實位置，離開的這一刻開始計時。
+        if snapshot.isRunning {
+            recordCooldownDeparture(from: currentLiveCoordinateSummary, to: bestKnownRealLocation)
+        }
         cancelTriggerTasks()
         let activeSession = session
         session = nil
@@ -4007,6 +4057,8 @@ public final class RelocViewModel: ObservableObject {
     /// can immediately switch from a route/joystick session to a fixed favorite or another route.
     private func stopSessionForImmediateSwitch() async {
         guard snapshot.isRunning else { return }
+        // 冷卻：捷徑直接換點，離開目前模擬位置的這一刻開始計時。
+        recordCooldownDeparture(from: currentLiveCoordinateSummary, to: nil)
         cancelTriggerTasks()
         if isLocationRefreshGuideActive || isRestoreRefreshGuideActive {
             isLocationRefreshGuideActive = false
