@@ -2114,6 +2114,71 @@ public final class RelocViewModel: ObservableObject {
         )
     }
 
+    /// 定位模式已經在模擬中：不中斷連線，直接接成前往模式，從目前位置開始。
+    /// 成功回傳 true；沒有在跑定位模擬（或正在跑軌跡）時回傳 false。
+    @discardableResult
+    public func switchRunningFixedSessionToGoTo() -> Bool {
+        guard snapshot.isRunning,
+              !isGoToSessionActive,
+              !isRouteSessionActive,
+              !isJoystickSessionActive,
+              let session else { return false }
+        isFreehandDrawing = false
+        let here = targetLocation
+        let start = RoutePoint(latitude: here.latitude, longitude: here.longitude, altitude: here.altitude)
+        guard let driver = TrajectoryDriver.makeHolding(
+            at: start,
+            preset: routePreset,
+            speedMetersPerSecond: routeSpeedMps,
+            realisticMotionEnabled: routeRealisticMotionEnabled,
+            briefStopsEnabled: routeBriefStopsEnabled
+        ) else { return false }
+
+        goToPlanningTask?.cancel()
+        goToPlanningTask = nil
+        goToDriver = driver
+        goToPhase = .idle
+        goToDestination = nil
+        goToNotice = nil
+        goToActiveLegIndex = driver.currentLegIndex()
+        isGoToSessionActive = true
+        trajectoryProgress = driver.initialProgress()
+        pendingBackgroundTrajectoryProgress = nil
+        controlMode = .goTo
+
+        session.attachTrajectoryDriver(driver)
+        appendEvent(ProtocolEvent(
+            name: "mode_switch",
+            detail: "{\"event\":\"mode_switch\",\"from\":\"fixed\",\"to\":\"goTo\"}"
+        ))
+        return true
+    }
+
+    /// 前往模式停著的時候（沒有在移動）：不中斷連線，切回定位模式，停在目前的位置。
+    /// 移動中或規劃路線中回傳 false，要先中止。
+    @discardableResult
+    public func switchIdleGoToSessionToFixed() -> Bool {
+        guard snapshot.isRunning,
+              isGoToSessionActive,
+              goToPhase == .idle,
+              let session else { return false }
+        var here = goToDriver?.currentTargetLocation() ?? targetLocation
+        here.speedKnots = 0.0
+        here.courseDegrees = 0.0
+        session.detachTrajectoryDriver()
+        resetGoToState()
+        trajectoryProgress = nil
+        pendingBackgroundTrajectoryProgress = nil
+        targetLocation = here
+        persistRecoveryRecord()
+        controlMode = .fixed
+        appendEvent(ProtocolEvent(
+            name: "mode_switch",
+            detail: "{\"event\":\"mode_switch\",\"from\":\"goTo\",\"to\":\"fixed\"}"
+        ))
+        return true
+    }
+
     /// 停留中按「前往」：從目前停留的位置，往地圖上選的目的地移動（貼路或直線）。
     public func goToPendingDestination() {
         guard isGoToSessionActive,
