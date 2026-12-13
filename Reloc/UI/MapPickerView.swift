@@ -1437,7 +1437,7 @@ struct MapPickerView: View {
 
             // 4 Quick Speed Presets
             HStack(spacing: 6) {
-                ForEach(RouteTransportPreset.allCases) { preset in
+                ForEach(RouteTransportPreset.selectableCases) { preset in
                     let isClose = abs(viewModel.joystickSpeedMps - preset.defaultSpeedMps) < 0.35
                     Button {
                         RelocTheme.hapticLight()
@@ -1680,7 +1680,7 @@ struct MapPickerView: View {
             // 交通方式：步行 / 跑步 / 騎車 / 開車（移動中不能換）
             if isIdle {
                 HStack(spacing: 6) {
-                    ForEach(RouteTransportPreset.allCases) { preset in
+                    ForEach(RouteTransportPreset.selectableCases) { preset in
                         goToChip(preset.title, selected: viewModel.routePreset == preset) {
                             viewModel.routePreset = preset
                         }
@@ -2300,7 +2300,7 @@ struct MapPickerView: View {
             } else {
                 // 4 Transport Presets
                 HStack(spacing: 6) {
-                    ForEach(RouteTransportPreset.allCases) { preset in
+                    ForEach(RouteTransportPreset.selectableCases) { preset in
                         let selected = viewModel.routePreset == preset
                         Button {
                             RelocTheme.hapticLight()

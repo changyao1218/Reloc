@@ -452,7 +452,9 @@ public final class RelocViewModel: ObservableObject {
         self.mapSource = store.mapSource
         self.refreshCountdownPreset = store.refreshCountdownPreset
         self.targetLocation = store.lastTargetLocation
-        let initialPreset = store.routePreset
+        // 跑步已經合併進步行：舊設定是跑步的就當步行（速度照舊）。
+        let storedPreset = store.routePreset
+        let initialPreset: RouteTransportPreset = storedPreset == .running ? .walking : storedPreset
         self.routePreset = initialPreset
         self.routeSpeedMps = store.routeSpeedMps
         self.routeLoopMode = store.routeLoopMode

@@ -115,6 +115,11 @@ public enum RouteTransportPreset: String, CaseIterable, Codable, Identifiable, S
 
     public var id: String { rawValue }
 
+    /// 畫面上可以選的交通方式：步行和跑步合併成「步行」（速度 2–30 km/h 自己調），跑步保留給舊資料用。
+    public static var selectableCases: [RouteTransportPreset] {
+        [.walking, .cycling, .driving]
+    }
+
     public var title: String {
         switch self {
         case .walking: return L10n.tr("route.preset.walking")
@@ -150,7 +155,7 @@ public enum RouteTransportPreset: String, CaseIterable, Codable, Identifiable, S
     /// Supported pace slider bounds in seconds/km (walking & running).
     public var paceRangeSecondsPerKm: ClosedRange<Double> {
         switch self {
-        case .walking: return 300.0...1500.0   // 5'00"/km .. 25'00"/km
+        case .walking: return 120.0...1800.0   // 2'00"/km .. 30'00"/km（2–30 km/h，跟跑步合併）
         case .running: return 120.0...720.0    // 2'00"/km .. 12'00"/km
         case .cycling: return 50.0...660.0
         case .driving: return 22.0...500.0
@@ -159,7 +164,7 @@ public enum RouteTransportPreset: String, CaseIterable, Codable, Identifiable, S
 
     public var speedRangeMps: ClosedRange<Double> {
         switch self {
-        case .walking: return 0.5...3.5
+        case .walking: return 0.5...8.5
         case .running: return 1.4...8.5
         case .cycling: return 1.5...20.0
         case .driving: return 2.0...45.0
@@ -168,7 +173,7 @@ public enum RouteTransportPreset: String, CaseIterable, Codable, Identifiable, S
 
     public var speedRangeKmh: ClosedRange<Double> {
         switch self {
-        case .walking: return 2.0...12.0
+        case .walking: return 2.0...30.0
         case .running: return 5.0...30.0
         case .cycling: return 5.0...72.0
         case .driving: return 10.0...160.0
@@ -185,7 +190,7 @@ public enum RouteTransportPreset: String, CaseIterable, Codable, Identifiable, S
 
     public var quickPacePresetsSeconds: [Int] {
         switch self {
-        case .walking: return [480, 600, 720, 900, 1080]
+        case .walking: return [240, 300, 360, 480, 600, 720, 900]
         case .running: return [240, 270, 300, 330, 360, 390, 420, 480]
         case .cycling, .driving: return []
         }
