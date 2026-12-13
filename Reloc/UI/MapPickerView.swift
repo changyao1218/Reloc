@@ -356,7 +356,8 @@ struct MapPickerView: View {
                 CLLocationCoordinate2D(latitude: latest.latitude, longitude: latest.longitude)
             )
         }
-        .confirmationDialog(L10n.tr("map.stop_confirm.title"), isPresented: $showStopConfirm, titleVisibility: .visible) {
+        // 用置中的提示框（alert），不用 iPad 上會從上方冒出、帶小箭頭的選單
+        .alert(L10n.tr("map.stop_confirm.title"), isPresented: $showStopConfirm) {
             Button(L10n.tr("map.stop_confirm.button"), role: .destructive) {
                 RelocTheme.hapticMedium()
                 viewModel.stopAndRestore()
@@ -391,11 +392,13 @@ struct MapPickerView: View {
         } message: {
             Text("存好以後可以在多點前往裡叫出來跑。")
         }
-        .confirmationDialog("不存這條手繪路線？", isPresented: $showDiscardFreehandConfirm, titleVisibility: .visible) {
+        .alert("不存這條手繪路線？", isPresented: $showDiscardFreehandConfirm) {
+            Button(L10n.tr("common.cancel"), role: .cancel) {}
             Button("不存，關掉手繪", role: .destructive) {
                 viewModel.cancelStandaloneFreehand()
             }
-            Button(L10n.tr("common.cancel"), role: .cancel) {}
+        } message: {
+            Text("畫好的線會清掉，不會存成收藏。")
         }
     }
 
