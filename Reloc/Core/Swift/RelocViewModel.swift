@@ -133,6 +133,8 @@ public final class RelocViewModel: ObservableObject {
         }
     }
     @Published public var isFreehandAppending = false
+    /// 從工具面板打開的手繪：畫好存成收藏，不會切到軌跡模式。
+    @Published public private(set) var isStandaloneFreehandEditing = false
     @Published public var activeSavedRouteID: UUID? = nil
     @Published public var routeWaypoints: [RouteWaypoint] = [] {
         didSet { rebuildCachedRouteMapCoordinates() }
@@ -205,7 +207,9 @@ public final class RelocViewModel: ObservableObject {
     @Published public var routeLoopMode: RouteLoopMode {
         didSet {
             store.routeLoopMode = routeLoopMode
-            session?.setTrajectoryLoopMode(routeLoopMode)
+            if isRouteSessionActive {
+                session?.setTrajectoryLoopMode(routeLoopMode)
+            }
             if !suppressRouteReplan && !isRouteSessionActive {
                 if !freehandBasePoints.isEmpty {
                     rebuildFreehandRouteForLoopMode()
@@ -262,6 +266,43 @@ public final class RelocViewModel: ObservableObject {
     @Published public private(set) var goToActiveLegIndex: Int = 0
     private var goToDriver: TrajectoryDriver?
     private var goToPlanningTask: Task<Void, Never>?
+
+    // MARK: - 單點 / 多點前往：迴圈、多點圖釘、收藏路線
+    /// 多點前往最多可以放幾個圖釘。
+    public static let multiGoToMaxPins = 20
+    /// 多點前往在地圖上依序點下的圖釘（出發後不能改，要中止重排）。
+    @Published public private(set) var multiGoToPins: [RouteWaypoint] = [] {
+        didSet { rebuildMultiGoToMapCache() }
+    }
+    /// 多點前往選用的收藏路線（手繪或 GPX）；選了收藏路線就不用圖釘。
+    @Published public private(set) var multiGoToSavedRouteID: UUID? = nil {
+        didSet { rebuildMultiGoToMapCache() }
+    }
+    /// 單點前往的迴圈方式：走一次 / 來回。
+    @Published public var singleGoToLoopMode: RouteLoopMode = RelocViewModel.loadGoToLoopMode(key: RelocViewModel.singleGoToLoopKey, allowLoop: false) {
+        didSet { UserDefaults.standard.set(singleGoToLoopMode.rawValue, forKey: Self.singleGoToLoopKey) }
+    }
+    /// 多點前往的迴圈方式：走一次 / 繞圈 / 來回。
+    @Published public var multiGoToLoopMode: RouteLoopMode = RelocViewModel.loadGoToLoopMode(key: RelocViewModel.multiGoToLoopKey, allowLoop: true) {
+        didSet {
+            UserDefaults.standard.set(multiGoToLoopMode.rawValue, forKey: Self.multiGoToLoopKey)
+            rebuildMultiGoToMapCache()
+        }
+    }
+    /// 目前（或剛剛）這一段是不是多點前往出發的。
+    @Published public private(set) var isMultiGoToLegActive = false
+    /// 這一段用的迴圈方式（出發時記下來，顯示用）。
+    @Published public private(set) var goToActiveLoopMode: RouteLoopMode = .once
+    nonisolated private static let singleGoToLoopKey = "reloc.goto.single.loopMode"
+    nonisolated private static let multiGoToLoopKey = "reloc.goto.multi.loopMode"
+    nonisolated private static func loadGoToLoopMode(key: String, allowLoop: Bool) -> RouteLoopMode {
+        let raw = UserDefaults.standard.string(forKey: key) ?? ""
+        let mode = RouteLoopMode(rawValue: raw) ?? .once
+        if mode == .loop && !allowLoop { return .once }
+        return mode
+    }
+    private var cachedMultiGoToMapPins: [CLLocationCoordinate2D] = []
+    private var cachedMultiGoToPreviewPolyline: [CLLocationCoordinate2D] = []
 
     /// 由移動引擎（TrajectoryDriver）驅動的模擬：軌跡模式或前往模式。
     public var isTrajectoryDrivenSession: Bool {
@@ -646,6 +687,7 @@ public final class RelocViewModel: ObservableObject {
         cachedRouteMapPolyline = plannedRoutePoints.map { toMapCoordinate($0.coordinate) }
         cachedRouteMapWaypoints = routeWaypoints.map { toMapCoordinate($0.coordinate) }
         rebuildGoToMapPath()
+        rebuildMultiGoToMapCache()
     }
 
     public var activeMapCoordinate: CLLocationCoordinate2D {
@@ -697,21 +739,49 @@ public final class RelocViewModel: ObservableObject {
     }
 
     public var routeMapPolylineCoordinates: [CLLocationCoordinate2D] {
+        // 工具面板的手繪：畫出正在畫的路線。
+        if isStandaloneFreehandEditing {
+            return cachedRouteMapPolyline
+        }
         // 前往模式：移動中畫出這一段的路徑。
+        if isGoToSessionActive && goToPhase == .moving {
+            return cachedGoToMapPolyline
+        }
+        // 多點前往還沒出發：預覽圖釘連線或收藏路線。
+        if controlMode == .multiGoTo && !isRouteSessionActive && !isJoystickSessionActive {
+            if multiGoToSavedRoute == nil, isGoToSessionActive, !cachedMultiGoToPreviewPolyline.isEmpty {
+                return [activeMapCoordinate] + cachedMultiGoToPreviewPolyline
+            }
+            return cachedMultiGoToPreviewPolyline.count >= 2 ? cachedMultiGoToPreviewPolyline : []
+        }
         if isGoToSessionActive {
-            return goToPhase == .moving ? cachedGoToMapPolyline : []
+            return []
         }
         guard controlMode == .route || isRouteSessionActive else { return [] }
         return cachedRouteMapPolyline
     }
 
     public var routeMapWaypointCoordinates: [CLLocationCoordinate2D] {
+        if isStandaloneFreehandEditing {
+            return cachedRouteMapWaypoints
+        }
+        // 多點前往：圖釘一直顯示（出發後也是），收藏路線顯示起點、終點。
+        if controlMode == .multiGoTo && !isRouteSessionActive && !isJoystickSessionActive
+            && (!isGoToSessionActive || goToPhase == .idle || isMultiGoToLegActive) {
+            return cachedMultiGoToMapPins
+        }
         // 前往模式：移動中標出這一段的起點與目的地。
         if isGoToSessionActive {
             return goToPhase == .moving ? cachedGoToMapWaypoints : []
         }
         guard controlMode == .route || isRouteSessionActive else { return [] }
         return cachedRouteMapWaypoints
+    }
+
+    /// 地圖上的路線圖釘要不要全部標數字（多點前往的圖釘）。
+    public var routeMapWaypointsNumbered: Bool {
+        controlMode == .multiGoTo && multiGoToSavedRoute == nil && !isStandaloneFreehandEditing
+            && !isRouteSessionActive && !isJoystickSessionActive
     }
 
     public var canDragRouteWaypoints: Bool {
@@ -833,7 +903,9 @@ public final class RelocViewModel: ObservableObject {
 
     public func beginFreehandDrawing(append: Bool = false) {
         guard !isRouteSessionActive else { return }
-        controlMode = .route
+        if !isStandaloneFreehandEditing {
+            controlMode = .route
+        }
         routeCreationMode = .freehand
         isFreehandAppending = append && !freehandBasePoints.isEmpty
         isFreehandDrawing = true
@@ -1136,6 +1208,9 @@ public final class RelocViewModel: ObservableObject {
         if activeSavedRouteID == id {
             activeSavedRouteID = nil
         }
+        if multiGoToSavedRouteID == id {
+            multiGoToSavedRouteID = nil
+        }
         store.saveSavedRoutes(savedRoutes)
         RelocAppShortcuts.updateAppShortcutParameters()
     }
@@ -1427,13 +1502,14 @@ public final class RelocViewModel: ObservableObject {
         if ext == "json" {
             return importBackupArchive(from: url) != nil
         }
+        // GPX 一律存成收藏路線（軌跡模式已經拿掉）。
         if ext == "gpx" {
-            return importGPXFile(from: url)
+            return importGPXToSavedRoutes(from: url)
         }
         if looksLikeJSONFile(url) {
             return importBackupArchive(from: url) != nil
         }
-        return importGPXFile(from: url)
+        return importGPXToSavedRoutes(from: url)
     }
 
     /// Imports any pending files that iOS copied into `Documents/Inbox` (e.g. via Share Sheet / "Open in Reloc")
@@ -2117,7 +2193,7 @@ public final class RelocViewModel: ObservableObject {
     /// 定位模式已經在模擬中：不中斷連線，直接接成前往模式，從目前位置開始。
     /// 成功回傳 true；沒有在跑定位模擬（或正在跑軌跡）時回傳 false。
     @discardableResult
-    public func switchRunningFixedSessionToGoTo() -> Bool {
+    public func switchRunningFixedSessionToGoTo(mode targetMode: LocationControlMode = .goTo) -> Bool {
         guard snapshot.isRunning,
               !isGoToSessionActive,
               !isRouteSessionActive,
@@ -2144,12 +2220,12 @@ public final class RelocViewModel: ObservableObject {
         isGoToSessionActive = true
         trajectoryProgress = driver.initialProgress()
         pendingBackgroundTrajectoryProgress = nil
-        controlMode = .goTo
+        controlMode = (targetMode == .multiGoTo) ? .multiGoTo : .goTo
 
         session.attachTrajectoryDriver(driver)
         appendEvent(ProtocolEvent(
             name: "mode_switch",
-            detail: "{\"event\":\"mode_switch\",\"from\":\"fixed\",\"to\":\"goTo\"}"
+            detail: "{\"event\":\"mode_switch\",\"from\":\"fixed\",\"to\":\"\(controlMode.rawValue)\"}"
         ))
         return true
     }
@@ -2202,9 +2278,13 @@ public final class RelocViewModel: ObservableObject {
         goToDestination = destination
         goToNotice = nil
 
+        let loop: RouteLoopMode = singleGoToLoopMode == .loop ? .once : singleGoToLoopMode
+        let goalDistance = effectiveGoToTargetDistanceMeters
+        let goalLaps = effectiveGoToTargetLaps(for: loop)
+
         switch goToPathMode {
         case .straight:
-            beginGoToLeg(points: [fromPoint, toPoint])
+            beginGoToLeg(points: [fromPoint, toPoint], loopMode: loop, targetDistance: goalDistance, targetLaps: goalLaps, isMulti: false)
         case .road:
             goToPhase = .planning
             let preset = routePreset
@@ -2244,7 +2324,7 @@ public final class RelocViewModel: ObservableObject {
                 } else if result.usedStraightFallback {
                     self.goToNotice = L10n.tr("goto.notice.partial_fallback")
                 }
-                self.beginGoToLeg(points: path)
+                self.beginGoToLeg(points: path, loopMode: loop, targetDistance: goalDistance, targetLaps: goalLaps, isMulti: false)
             }
         }
     }
@@ -2273,13 +2353,28 @@ public final class RelocViewModel: ObservableObject {
         }
     }
 
-    private func beginGoToLeg(points: [RoutePoint]) {
+    @discardableResult
+    private func beginGoToLeg(
+        points: [RoutePoint],
+        loopMode: RouteLoopMode = .once,
+        targetDistance: Double? = nil,
+        targetLaps: Int? = nil,
+        isMulti: Bool = false
+    ) -> Bool {
         guard let driver = goToDriver,
-              let leg = driver.retarget(points: points) else {
+              let leg = driver.retarget(
+                points: points,
+                loopMode: loopMode,
+                targetTotalDistanceMeters: targetDistance,
+                targetLaps: targetLaps
+              ) else {
             goToPhase = .idle
             goToDestination = nil
-            return
+            isMultiGoToLegActive = false
+            return false
         }
+        isMultiGoToLegActive = isMulti
+        goToActiveLoopMode = loopMode
         goToActiveLegIndex = leg
         goToPathPoints = points
         rebuildGoToMapPath()
@@ -2288,6 +2383,7 @@ public final class RelocViewModel: ObservableObject {
         pendingBackgroundTrajectoryProgress = nil
         // 叫醒模擬迴圈，讓新路線立刻開始走。
         session?.setTrajectoryPaused(false)
+        return true
     }
 
     /// 這一段結束（到達或中止）：停在 `location`，回到停留狀態。
@@ -2325,6 +2421,423 @@ public final class RelocViewModel: ObservableObject {
         goToNotice = nil
         goToPlanningTask?.cancel()
         goToPlanningTask = nil
+        isMultiGoToLegActive = false
+    }
+
+    // MARK: - 單點 / 多點前往：停止目標、暫停、中止
+
+    /// 前往模式的里程目標（停止目標選「里程」時）。
+    public var effectiveGoToTargetDistanceMeters: Double? {
+        routeStopGoalKind == .distance ? max(200.0, routeTargetDistanceKm * 1000.0) : nil
+    }
+
+    /// 前往模式的圈數目標（只有來回或繞圈才有圈數）。
+    public func effectiveGoToTargetLaps(for loop: RouteLoopMode) -> Int? {
+        routeStopGoalKind == .laps && loop != .once ? max(1, routeTargetLaps) : nil
+    }
+
+    /// 前往移動中：暫停（停在原地）或繼續（照原路線走）。
+    public func toggleGoToPause() {
+        guard isGoToSessionActive, goToPhase == .moving, let current = trajectoryProgress else { return }
+        let nextPaused = !current.isPaused
+        session?.setTrajectoryPaused(nextPaused)
+        var updated = current
+        updated.isPaused = nextPaused
+        if nextPaused {
+            updated.currentSpeedMps = 0
+        }
+        trajectoryProgress = updated
+    }
+
+    /// 前往移動中按「中止」：停在當下位置。多點前往會連路線一起取消，圖釘全部清掉。
+    public func abortGoTo() {
+        guard isGoToSessionActive else { return }
+        let wasMulti = isMultiGoToLegActive || controlMode == .multiGoTo
+        haltGoTo()
+        isMultiGoToLegActive = false
+        if wasMulti {
+            clearMultiGoToPlan()
+        }
+    }
+
+    // MARK: - 多點前往：圖釘
+
+    /// 多點前往選用的收藏路線。
+    public var multiGoToSavedRoute: SavedRoute? {
+        guard let id = multiGoToSavedRouteID else { return nil }
+        return savedRoutes.first { $0.id == id }
+    }
+
+    /// 多點前往現在可以改圖釘或換路線（還沒出發，或已經停下）。
+    public var canEditMultiGoToPlan: Bool {
+        !isRouteSessionActive && !isJoystickSessionActive && !(isGoToSessionActive && goToPhase != .idle)
+    }
+
+    /// 點地圖加一個編號圖釘。滿 20 個或出發後不能加，回傳 false。
+    @discardableResult
+    public func addMultiGoToPin(fromMapCoordinate mapCoord: CLLocationCoordinate2D) -> Bool {
+        guard canEditMultiGoToPlan else { return false }
+        if multiGoToSavedRouteID != nil {
+            // 原本選的是收藏路線：改成自己排圖釘。
+            multiGoToSavedRouteID = nil
+        }
+        guard multiGoToPins.count < Self.multiGoToMaxPins else {
+            alertMessage = "多點前往最多 \(Self.multiGoToMaxPins) 個點"
+            return false
+        }
+        let wgs = fromMapCoordinate(mapCoord)
+        let pin = RouteWaypoint(
+            name: "第 \(multiGoToPins.count + 1) 點",
+            latitude: wgs.latitude,
+            longitude: wgs.longitude,
+            altitude: inspectedLocation.altitude
+        )
+        multiGoToPins.append(pin)
+        return true
+    }
+
+    /// 刪掉最後一個圖釘。
+    public func undoLastMultiGoToPin() {
+        guard canEditMultiGoToPlan else { return }
+        if multiGoToSavedRouteID != nil {
+            multiGoToSavedRouteID = nil
+            return
+        }
+        guard !multiGoToPins.isEmpty else { return }
+        multiGoToPins.removeLast()
+    }
+
+    /// 清掉多點前往的圖釘和選用的收藏路線。
+    public func clearMultiGoToPlan() {
+        multiGoToPins = []
+        multiGoToSavedRouteID = nil
+    }
+
+    /// 選一條收藏路線（手繪或 GPX）給多點前往跑。出發時會先飛到路線起點。
+    /// 定位模式正在模擬時，會不中斷連線直接切成多點前往。
+    @discardableResult
+    public func selectSavedRouteForMultiGoTo(_ route: SavedRoute) -> Bool {
+        guard canEditMultiGoToPlan, route.points.count >= 2 else { return false }
+        enterMultiGoToMode()
+        multiGoToPins = []
+        multiGoToSavedRouteID = route.id
+        if route.loopMode == .loop {
+            multiGoToLoopMode = .loop
+        }
+        if let first = route.points.first {
+            pendingCameraFocus = toMapCoordinate(first.coordinate)
+        }
+        selectedTab = 0
+        return true
+    }
+
+    /// 切到多點前往模式（模擬中的定位模式會不中斷地接過來）。
+    public func enterMultiGoToMode() {
+        guard controlMode != .multiGoTo else { return }
+        if snapshot.isRunning,
+           !isGoToSessionActive,
+           !isRouteSessionActive,
+           !isJoystickSessionActive,
+           switchRunningFixedSessionToGoTo(mode: .multiGoTo) {
+            return
+        }
+        guard !isRouteSessionActive, !isJoystickSessionActive else { return }
+        isFreehandDrawing = false
+        controlMode = .multiGoTo
+    }
+
+    /// 多點前往可以按「出發」的條件。
+    public var canStartMultiGoTo: Bool {
+        guard mfiSigner != nil, canEditMultiGoToPlan else { return false }
+        if multiGoToSavedRoute != nil { return true }
+        if isGoToSessionActive || snapshot.isRunning {
+            // 模擬中：從目前位置出發，至少要一個點。
+            return !multiGoToPins.isEmpty
+        }
+        // 還沒模擬：第一個點當起點，至少要兩個點。
+        return multiGoToPins.count >= 2
+    }
+
+    /// 多點前往出發：照順序走過每個圖釘（或跑收藏路線）。
+    public func startMultiGoTo() {
+        guard canStartMultiGoTo else { return }
+        let loop = multiGoToLoopMode
+        let goalDistance = effectiveGoToTargetDistanceMeters
+        let goalLaps = effectiveGoToTargetLaps(for: loop)
+
+        // 收藏路線：先飛到起點，再照路線走。
+        if let route = multiGoToSavedRoute {
+            var path = route.points
+            if loop == .loop, let first = path.first, let last = path.last,
+               RouteGeometry.distanceMeters(from: first, to: last) > 1.0 {
+                path.append(first)
+            }
+            guard let start = path.first else { return }
+            let startLoc = TargetLocation(latitude: start.latitude, longitude: start.longitude, altitude: start.altitude)
+            selectedPlaceName = route.name
+            selectedPlaceAddress = RouteGeometry.formatDistance(route.totalDistanceMeters)
+
+            if !snapshot.isRunning {
+                beginHoldingGoToSession(at: startLoc)
+                beginGoToLeg(points: path, loopMode: loop, targetDistance: goalDistance, targetLaps: goalLaps, isMulti: true)
+                return
+            }
+            guard ensureGoToSessionForMulti(), let driver = goToDriver else { return }
+            let here = driver.currentTargetLocation()
+            let jump = RouteGeometry.distanceMeters(
+                lat1: here.latitude, lon1: here.longitude,
+                lat2: start.latitude, lon2: start.longitude
+            )
+            guard beginGoToLeg(points: path, loopMode: loop, targetDistance: goalDistance, targetLaps: goalLaps, isMulti: true) else { return }
+            if jump > 30.0 {
+                didTeleportGoToDriver(driver)
+            }
+            return
+        }
+
+        // 圖釘：模擬中從目前位置出發；還沒模擬就從第 1 點開始。
+        var stops = multiGoToPins
+        guard !stops.isEmpty else { return }
+        if !snapshot.isRunning {
+            guard stops.count >= 2 else { return }
+            let first = stops[0]
+            selectedPlaceName = "多點前往"
+            selectedPlaceAddress = "\(stops.count) 個點"
+            beginHoldingGoToSession(at: TargetLocation(latitude: first.latitude, longitude: first.longitude, altitude: first.altitude))
+        } else {
+            guard ensureGoToSessionForMulti(), let driver = goToDriver else { return }
+            let here = driver.currentTargetLocation()
+            let start = RouteWaypoint(name: "start", latitude: here.latitude, longitude: here.longitude, altitude: here.altitude)
+            if RouteGeometry.distanceMeters(from: start.routePoint, to: stops[0].routePoint) >= 1.0 {
+                stops.insert(start, at: 0)
+            }
+        }
+        guard stops.count >= 2 else { return }
+
+        pendingLocation = nil
+        cancelElevationResolution()
+        goToNotice = nil
+        if let last = multiGoToPins.last {
+            goToDestination = TargetLocation(latitude: last.latitude, longitude: last.longitude, altitude: last.altitude)
+        }
+
+        // 繞圈：最後接回第一個點，變成一個閉合的圈（只有兩個點時就是去了再回來），
+        // 這樣每一圈都是走回去，不會瞬間跳回起點。
+        if loop == .loop, let first = stops.first, let last = stops.last,
+           RouteGeometry.distanceMeters(from: first.routePoint, to: last.routePoint) > 25.0 {
+            stops.append(first)
+        }
+
+        switch goToPathMode {
+        case .straight:
+            let path = stops.map(\.routePoint)
+            beginGoToLeg(points: path, loopMode: loop, targetDistance: goalDistance, targetLaps: goalLaps, isMulti: true)
+        case .road:
+            goToPhase = .planning
+            isMultiGoToLegActive = true
+            let preset = routePreset
+            let gcj02 = gcj02CorrectionEnabled
+            let plannedStops = stops
+            let firstPoint = plannedStops[0].routePoint
+            goToPlanningTask?.cancel()
+            goToPlanningTask = Task { @MainActor [weak self] in
+                // 圈已經自己接好了，規劃時照順序走一次就好。
+                let result = await RoadRoutePlanner.planRoute(
+                    waypoints: plannedStops,
+                    preset: preset,
+                    loopMode: .once,
+                    gcj02CorrectionEnabled: gcj02
+                )
+                guard !Task.isCancelled,
+                      let self,
+                      self.isGoToSessionActive,
+                      self.goToPhase == .planning else { return }
+                self.goToPlanningTask = nil
+
+                // 道路路線的開頭不一定剛好在起點上，補上起點，避免出發時瞬間跳到馬路上。
+                var path = result.points
+                if let first = path.first, RouteGeometry.distanceMeters(from: firstPoint, to: first) > 0.5 {
+                    path.insert(firstPoint, at: 0)
+                }
+                if path.count < 2 {
+                    path = plannedStops.map(\.routePoint)
+                }
+                if !result.usedRoadRouting {
+                    self.goToNotice = L10n.tr("goto.notice.road_fallback")
+                } else if result.usedStraightFallback {
+                    self.goToNotice = L10n.tr("goto.notice.partial_fallback")
+                }
+                self.beginGoToLeg(points: path, loopMode: loop, targetDistance: goalDistance, targetLaps: goalLaps, isMulti: true)
+            }
+        }
+    }
+
+    /// 還沒模擬時：直接在 `location` 開始前往模式的模擬（跟「設為起點」一樣），停在那裡。
+    private func beginHoldingGoToSession(at location: TargetLocation) {
+        let keepMode = controlMode
+        pendingLocation = nil
+        targetLocation = location
+        startGoToSession()
+        if keepMode == .multiGoTo {
+            controlMode = .multiGoTo
+        }
+    }
+
+    /// 模擬中準備多點出發：定位模式就不中斷地切過來。成功回傳 true。
+    private func ensureGoToSessionForMulti() -> Bool {
+        if isGoToSessionActive { return goToPhase == .idle }
+        return switchRunningFixedSessionToGoTo(mode: .multiGoTo)
+    }
+
+    /// 模擬中位置瞬間跳很遠（飛到收藏路線起點）：跟「更新到此位置」一樣重設鎖定，
+    /// 並讓引擎停在起點，等系統重新鎖定外設定位再開始走。
+    private func didTeleportGoToDriver(_ driver: TrajectoryDriver) {
+        driver.holdForRelock()
+        isAccessoryLocationConfirmed = false
+        consecutiveLockLossCount = 0
+        resetDeadReckoningTracker()
+        needsLocationServiceRefresh = false
+        lastAutoReconnectAt = 0
+        session?.notifyLocationUpdated(resetKalman: true, burstSeconds: 10.0)
+        persistRecoveryRecord()
+        updateInjectionPhase()
+        scheduleLockWatchdog()
+    }
+
+    private func rebuildMultiGoToMapCache() {
+        if let route = multiGoToSavedRoute {
+            cachedMultiGoToPreviewPolyline = route.points.map { toMapCoordinate($0.coordinate) }
+            var pins: [CLLocationCoordinate2D] = []
+            if let first = route.points.first {
+                pins.append(toMapCoordinate(first.coordinate))
+            }
+            if let first = route.points.first, let last = route.points.last,
+               RouteGeometry.distanceMeters(from: first, to: last) > 20.0 {
+                pins.append(toMapCoordinate(last.coordinate))
+            }
+            cachedMultiGoToMapPins = pins
+        } else {
+            let pins = multiGoToPins.map { toMapCoordinate($0.coordinate) }
+            cachedMultiGoToMapPins = pins
+            var preview = pins
+            if multiGoToLoopMode == .loop, preview.count >= 2, let first = preview.first {
+                preview.append(first)
+            }
+            cachedMultiGoToPreviewPolyline = preview
+        }
+    }
+
+    // MARK: - 工具面板：手繪、匯入 GPX（存成收藏）
+
+    /// 打開手繪：在地圖上畫路線，畫好存成收藏，之後在多點前往叫出來跑。
+    public func beginStandaloneFreehand() {
+        guard !isRouteSessionActive, !(isGoToSessionActive && goToPhase != .idle) else { return }
+        clearRoute()
+        isStandaloneFreehandEditing = true
+        routeCreationMode = .freehand
+        isFreehandAppending = false
+        isFreehandDrawing = true
+    }
+
+    /// 手繪存成收藏，然後關掉手繪。回傳存好的路線。
+    @discardableResult
+    public func finishStandaloneFreehand(saveAs name: String) -> SavedRoute? {
+        guard isStandaloneFreehandEditing else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, plannedRoutePoints.count >= 2 else { return nil }
+        let closed = RouteGeometry.distanceMeters(
+            from: plannedRoutePoints[0],
+            to: plannedRoutePoints[plannedRoutePoints.count - 1]
+        ) <= 30.0 && plannedRoutePoints.count >= 3
+        let route = SavedRoute(
+            name: trimmed,
+            waypoints: routeWaypoints,
+            points: plannedRoutePoints,
+            preset: routePreset,
+            speedMetersPerSecond: routeSpeedMps,
+            loopMode: closed ? .loop : .once,
+            totalDistanceMeters: plannedRouteDistanceMeters,
+            isFreehand: true
+        )
+        savedRoutes.insert(route, at: 0)
+        store.saveSavedRoutes(savedRoutes)
+        RelocAppShortcuts.updateAppShortcutParameters()
+        cancelStandaloneFreehand()
+        return route
+    }
+
+    /// 不存，直接關掉手繪。
+    public func cancelStandaloneFreehand() {
+        guard isStandaloneFreehandEditing else { return }
+        isFreehandDrawing = false
+        isStandaloneFreehandEditing = false
+        routeCreationMode = .road
+        clearRoute()
+    }
+
+    /// 匯入 GPX：單一個點就直接選那個點；路線就存成收藏（不會切到軌跡模式）。
+    /// 成功回傳 true。
+    @discardableResult
+    public func importGPXToSavedRoutes(from url: URL) -> Bool {
+        defer { cleanupImportedCopyIfOwned(url) }
+        do {
+            let result = try GPXCodec.parse(fileURL: url, defaultAltitude: inspectedLocation.altitude)
+            if result.isSinglePoint, let pt = result.points.first {
+                selectedTab = 0
+                if !(isGoToSessionActive && goToPhase != .idle) && !isRouteSessionActive {
+                    selectWGSLocation(
+                        TargetLocation(latitude: pt.latitude, longitude: pt.longitude, altitude: pt.altitude),
+                        name: result.name,
+                        resolveAltitude: !result.hasElevation
+                    )
+                    pendingCameraFocus = pendingMapCoordinate ?? activeMapCoordinate
+                }
+                return true
+            }
+            guard result.points.count >= 2 else {
+                alertMessage = "這個 GPX 檔裡沒有可以用的路線"
+                return false
+            }
+            let fallbackName = url.deletingPathExtension().lastPathComponent
+            let rawName = (result.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = rawName.isEmpty ? fallbackName : rawName
+            let route = SavedRoute(
+                name: name,
+                waypoints: result.waypoints,
+                points: result.points,
+                preset: routePreset,
+                speedMetersPerSecond: routeSpeedMps,
+                loopMode: result.isClosedLoop ? .loop : .once,
+                totalDistanceMeters: RouteGeometry.totalDistance(of: result.points),
+                isFreehand: true
+            )
+            savedRoutes.insert(route, at: 0)
+            store.saveSavedRoutes(savedRoutes)
+            RelocAppShortcuts.updateAppShortcutParameters()
+
+            // 沒有高度資料的 GPX：背景補上地形高度，補好再更新收藏。
+            if !result.hasElevation {
+                let routeID = route.id
+                let base = result.points
+                Task { @MainActor [weak self] in
+                    let enriched = await RoadRoutePlanner.enrichElevationProfile(for: base)
+                    guard let self,
+                          enriched.count == base.count,
+                          let idx = self.savedRoutes.firstIndex(where: { $0.id == routeID }) else { return }
+                    self.savedRoutes[idx].points = enriched
+                    self.store.saveSavedRoutes(self.savedRoutes)
+                }
+            }
+
+            // 停著的時候直接選給多點前往，方便馬上跑。
+            if canEditMultiGoToPlan {
+                selectSavedRouteForMultiGoTo(route)
+            }
+            return true
+        } catch {
+            alertMessage = error.localizedDescription
+            return false
+        }
     }
 
     public func updateJoystickInput(magnitude: Double, headingDegrees: Double?) {

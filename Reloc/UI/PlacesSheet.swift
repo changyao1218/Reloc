@@ -269,7 +269,7 @@ struct PlacesSheet: View {
                 }
             }
             .onAppear {
-                if viewModel.controlMode == .route {
+                if viewModel.controlMode == .route || viewModel.controlMode == .multiGoTo {
                     tab = 1
                 }
             }
@@ -627,6 +627,11 @@ struct PlacesSheet: View {
                     onSelect(last)
                 }
             }
+        } else if viewModel.controlMode == .multiGoTo {
+            // 多點前往：收藏或最近的地點直接加成下一個圖釘。
+            let mapCoord = viewModel.toMapCoordinate(CLLocationCoordinate2D(latitude: fav.latitude, longitude: fav.longitude))
+            viewModel.addMultiGoToPin(fromMapCoordinate: mapCoord)
+            onSelect(mapCoord)
         } else if viewModel.isJoystickSessionActive {
             onSelect(viewModel.toMapCoordinate(CLLocationCoordinate2D(latitude: fav.latitude, longitude: fav.longitude)))
         } else {
@@ -798,12 +803,12 @@ struct PlacesSheet: View {
 
     @ViewBuilder
     private var routesTabContent: some View {
-        if viewModel.snapshot.isRunning {
+        if !viewModel.canEditMultiGoToPlan {
             Section {
                 HStack(spacing: 8) {
                     Image(systemName: "info.circle.fill")
                         .foregroundStyle(RelocTheme.amber)
-                    Text(L10n.tr("places.routes.running_hint"))
+                    Text("前往移動中不能換路線，先中止再選")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -970,9 +975,9 @@ struct PlacesSheet: View {
     }
 
     private func loadRoute(_ route: SavedRoute) {
-        if viewModel.snapshot.isRunning {
+        // 收藏路線改成給多點前往跑（模擬中的定位模式會不中斷地接過來）。
+        guard viewModel.canEditMultiGoToPlan else {
             RelocTheme.hapticMedium()
-            pendingStopAndLoadRoute = route
             return
         }
         loadRouteImmediately(route)
@@ -980,9 +985,9 @@ struct PlacesSheet: View {
 
     private func loadRouteImmediately(_ route: SavedRoute) {
         RelocTheme.hapticLight()
-        viewModel.loadSavedRoute(route)
-        if let first = viewModel.routeMapWaypointCoordinates.first ?? viewModel.routeMapPolylineCoordinates.first {
-            onSelect(first)
+        guard viewModel.selectSavedRouteForMultiGoTo(route) else { return }
+        if let first = route.points.first {
+            onSelect(viewModel.toMapCoordinate(first.coordinate))
         }
         dismiss()
     }
@@ -1219,6 +1224,11 @@ struct PlacesSheet: View {
                     onSelect(last)
                 }
             }
+        } else if viewModel.controlMode == .multiGoTo {
+            // 多點前往：收藏或最近的地點直接加成下一個圖釘。
+            let mapCoord = viewModel.toMapCoordinate(CLLocationCoordinate2D(latitude: item.latitude, longitude: item.longitude))
+            viewModel.addMultiGoToPin(fromMapCoordinate: mapCoord)
+            onSelect(mapCoord)
         } else if viewModel.isJoystickSessionActive {
             onSelect(viewModel.toMapCoordinate(CLLocationCoordinate2D(latitude: item.latitude, longitude: item.longitude)))
         } else {

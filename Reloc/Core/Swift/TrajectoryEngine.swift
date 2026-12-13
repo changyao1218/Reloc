@@ -8,6 +8,8 @@ public enum LocationControlMode: String, CaseIterable, Codable, Identifiable, Se
     case fixed
     /// 前往模式：點地圖選目的地，從目前位置移動過去（貼路或直線），中止或到達後停在原地。
     case goTo
+    /// 多點前往：在地圖上依序點多個圖釘（或叫出收藏路線），照順序一路走過去。
+    case multiGoTo
     case route
     case joystick
 
@@ -17,6 +19,7 @@ public enum LocationControlMode: String, CaseIterable, Codable, Identifiable, Se
         switch self {
         case .fixed: return L10n.tr("mode.fixed")
         case .goTo: return L10n.tr("mode.goto")
+        case .multiGoTo: return L10n.tr("mode.multigoto")
         case .route: return L10n.tr("mode.route")
         case .joystick: return L10n.tr("mode.joystick")
         }
@@ -27,6 +30,7 @@ public enum LocationControlMode: String, CaseIterable, Codable, Identifiable, Se
         switch self {
         case .fixed: return "mappin.circle.fill"
         case .goTo: return "figure.walk"
+        case .multiGoTo: return "point.3.connected.trianglepath.dotted"
         case .route: return "point.filled.topleft.down.curvedto.point.bottomright.up"
         case .joystick: return "gamecontroller.fill"
         }
@@ -1723,11 +1727,15 @@ public final class TrajectoryDriver: @unchecked Sendable {
         return legIndex
     }
 
-    /// 前往模式：換成一條新路徑，從靜止開始走，走到終點就停下（只走一次）。
+    /// 前往模式：換成一條新路徑，從靜止開始走。
+    /// 預設只走一次、走到終點就停下；多點前往可以指定迴圈方式（來回、繞圈）和停止目標（里程、圈數）。
     /// 成功時回傳新的路段編號；路徑太短或無效時回傳 nil，原本的狀態不變。
     @discardableResult
     public func retarget(
         points newPoints: [RoutePoint],
+        loopMode newLoopMode: RouteLoopMode = .once,
+        targetTotalDistanceMeters newTargetDistance: Double? = nil,
+        targetLaps newTargetLaps: Int? = nil,
         atMonotonicTime now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Int? {
         guard let geometry = Self.buildGeometry(from: newPoints) else { return nil }
@@ -1737,13 +1745,27 @@ public final class TrajectoryDriver: @unchecked Sendable {
         segmentLengths = geometry.lengths
         cumulativeDistances = geometry.cumulative
         segmentBearings = geometry.bearings
-        vertexTurnAngles = geometry.turns
         totalDistanceMeters = geometry.total
-        isClosedCircuit = false
 
-        loopMode = .once
-        targetTotalDistanceMeters = nil
-        targetLaps = nil
+        // 頭尾相距 30 公尺內視為閉合路線（跟 init 一樣），繞圈時不用瞬移回起點。
+        var turns = geometry.turns
+        let closed = newLoopMode == .loop
+            && geometry.points.count >= 3
+            && RouteGeometry.distanceMeters(from: geometry.points[0], to: geometry.points[geometry.points.count - 1]) <= 30.0
+        if closed, geometry.bearings.count >= 2 {
+            let wrapTurn = RouteGeometry.turnAngleDegrees(
+                from: geometry.bearings[geometry.bearings.count - 1],
+                to: geometry.bearings[0]
+            )
+            turns[0] = wrapTurn
+            turns[turns.count - 1] = wrapTurn
+        }
+        vertexTurnAngles = turns
+        isClosedCircuit = closed
+
+        loopMode = newLoopMode
+        targetTotalDistanceMeters = newTargetDistance.flatMap { $0 >= 10.0 ? $0 : nil }
+        targetLaps = newLoopMode == .once ? nil : newTargetLaps.flatMap { $0 >= 1 ? $0 : nil }
         distanceAlongPath = 0.0
         cumulativeTraveledMeters = 0.0
         currentSpeedMps = 0.0
@@ -1767,6 +1789,7 @@ public final class TrajectoryDriver: @unchecked Sendable {
         currentSpeedMps = 0.0
         briefStopRemainingSeconds = 0.0
         isCompleted = true
+        isPaused = false
         legIndex += 1
         let sample = sampleAtDistanceLocked(distanceAlongPath, reversing: isReversing)
         lastEmittedLocation = TargetLocation(

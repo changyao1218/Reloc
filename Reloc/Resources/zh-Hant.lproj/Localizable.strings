@@ -448,7 +448,8 @@
 "Locate at (${latitude}, ${longitude})" = "定位至座標 (${latitude}, ${longitude})";
 
 /* 前往模式 (Go To) */
-"mode.goto" = "前往";
+"mode.goto" = "單點前往";
+"mode.multigoto" = "多點前往";
 "goto.path.road" = "貼路";
 "goto.path.straight" = "直線";
 "goto.button.set_start" = "設為起點";

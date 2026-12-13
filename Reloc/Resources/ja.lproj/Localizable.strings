@@ -448,7 +448,8 @@
 "Locate at (${latitude}, ${longitude})" = "座標 (${latitude}, ${longitude}) に位置を設定";
 
 /* 前往模式 (Go To) */
-"mode.goto" = "移動";
+"mode.goto" = "単点移動";
+"mode.multigoto" = "複数地点";
 "goto.path.road" = "道路";
 "goto.path.straight" = "直線";
 "goto.button.set_start" = "出発地に設定";

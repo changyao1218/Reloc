@@ -448,7 +448,8 @@
 "Locate at (${latitude}, ${longitude})" = "좌표 (${latitude}, ${longitude})로 위치 설정";
 
 /* 前往模式 (Go To) */
-"mode.goto" = "이동";
+"mode.goto" = "단일 이동";
+"mode.multigoto" = "다중 이동";
 "goto.path.road" = "도로";
 "goto.path.straight" = "직선";
 "goto.button.set_start" = "출발점 설정";

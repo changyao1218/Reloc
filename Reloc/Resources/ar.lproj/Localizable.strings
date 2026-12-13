@@ -449,6 +449,7 @@
 
 /* 前往模式 (Go To) */
 "mode.goto" = "انتقال";
+"mode.multigoto" = "نقاط متعددة";
 "goto.path.road" = "الطرق";
 "goto.path.straight" = "مستقيم";
 "goto.button.set_start" = "تعيين البداية";

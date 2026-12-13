@@ -13,6 +13,8 @@ struct WebMercatorMapView: UIViewRepresentable {
     let pendingCoordinate: CLLocationCoordinate2D?
     var routePolyline: [CLLocationCoordinate2D] = []
     var routeWaypoints: [CLLocationCoordinate2D] = []
+    /// 路線圖釘全部標數字（多點前往），不分起點、終點。
+    var numberedWaypoints: Bool = false
     var showActivePin: Bool = true
     var isFreehandDrawing: Bool = false
     var freehandHeadCoordinate: CLLocationCoordinate2D? = nil
@@ -44,7 +46,7 @@ struct WebMercatorMapView: UIViewRepresentable {
             pending: pendingCoordinate,
             showActive: showActivePin
         )
-        view.updateRoute(polyline: routePolyline, waypoints: routeWaypoints, isRunning: isSessionRunning)
+        view.updateRoute(polyline: routePolyline, waypoints: routeWaypoints, numbered: numberedWaypoints, isRunning: isSessionRunning)
         return view
     }
 
@@ -71,7 +73,7 @@ struct WebMercatorMapView: UIViewRepresentable {
             showActive: showActivePin,
             deferLayout: true
         )
-        uiView.updateRoute(polyline: routePolyline, waypoints: routeWaypoints, isRunning: isSessionRunning)
+        uiView.updateRoute(polyline: routePolyline, waypoints: routeWaypoints, numbered: numberedWaypoints, isRunning: isSessionRunning)
 
         if let target = cameraTarget {
             let desiredZoom = max(uiView.currentZoom, 14.5)
@@ -457,7 +459,7 @@ final class WebMercatorCanvasView: UIView, UIGestureRecognizerDelegate {
         return "\(polyline.count):\(hash)"
     }
 
-    func updateRoute(polyline: [CLLocationCoordinate2D], waypoints: [CLLocationCoordinate2D], isRunning: Bool) {
+    func updateRoute(polyline: [CLLocationCoordinate2D], waypoints: [CLLocationCoordinate2D], numbered: Bool = false, isRunning: Bool) {
         routeStrokeLayer.strokeColor = (isRunning ? UIColor(RelocTheme.emerald) : UIColor(RelocTheme.accent)).cgColor
 
         let polySig = Self.polylineSignature(for: polyline)
@@ -466,7 +468,8 @@ final class WebMercatorCanvasView: UIView, UIGestureRecognizerDelegate {
             routePolylineNorms = polyline.map { WebMercatorProjection.toNormalized($0) }
         }
 
-        let wpSig = waypoints.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) }.joined(separator: ";")
+        let wpCoords: String = waypoints.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) }.joined(separator: ";")
+        let wpSig: String = (numbered ? "n|" : "r|") + wpCoords
         if wpSig != lastWaypointsSignature {
             lastWaypointsSignature = wpSig
             routeWaypointNorms = waypoints.map { WebMercatorProjection.toNormalized($0) }
@@ -476,7 +479,9 @@ final class WebMercatorCanvasView: UIView, UIGestureRecognizerDelegate {
             routeWaypointViews.removeAll()
             for idx in waypoints.indices {
                 let role: RouteBadgeView.Role
-                if idx == 0 {
+                if numbered {
+                    role = .via(idx + 1)
+                } else if idx == 0 {
                     role = .start
                 } else if idx == waypoints.count - 1 {
                     role = .end

@@ -10,6 +10,11 @@ struct MapPickerView: View {
         case exportBackup
         case exportRouteGPX(SavedRoute)
         case exportFavoriteGPX(FavoriteLocation)
+        // 工具面板關掉以後要做的事
+        case openCooldown
+        case manualCoordinate
+        case exportPinGPX
+        case startFreehand
     }
 
     @ObservedObject var viewModel: RelocViewModel
@@ -25,6 +30,7 @@ struct MapPickerView: View {
     @State private var activeSearch: MKLocalSearch?
     @State private var activeNominatimSearchTask: Task<Void, Never>?
     @StateObject private var searchCompleter = LocationSearchCompleter()
+    @ObservedObject private var cooldownTimer = CooldownTimer.shared
     @FocusState private var isSearchFocused: Bool
     @State private var cameraTarget: CLLocationCoordinate2D?
     @State private var pendingFlyToRealLocation = false
@@ -36,6 +42,8 @@ struct MapPickerView: View {
         case proxyRules
         case routeGoal
         case paceEditor
+        case tools
+        case cooldown
 
         var id: String {
             switch self {
@@ -45,6 +53,8 @@ struct MapPickerView: View {
             case .proxyRules: return "proxyRules"
             case .routeGoal: return "routeGoal"
             case .paceEditor: return "paceEditor"
+            case .tools: return "tools"
+            case .cooldown: return "cooldown"
             }
         }
     }
@@ -54,6 +64,9 @@ struct MapPickerView: View {
     @State private var showStopConfirm = false
     @State private var showSaveRouteAlert = false
     @State private var saveRouteName = ""
+    @State private var showSaveFreehandAlert = false
+    @State private var saveFreehandName = ""
+    @State private var showDiscardFreehandConfirm = false
     @State private var copiedAddressToast = false
 
     private var pendingCameraFocusKey: String? {
@@ -65,10 +78,21 @@ struct MapPickerView: View {
         horizontalSizeClass == .regular ? 520 : .infinity
     }
 
-    /// 前往模式：前往模擬進行中，或選在前往模式且沒有軌跡/搖桿模擬在跑。
+    /// 前往模式（單點或多點）：前往模擬進行中，或選在前往模式且沒有軌跡/搖桿模擬在跑。
     private var isGoToMode: Bool {
         viewModel.isGoToSessionActive
-            || (viewModel.controlMode == .goTo && !viewModel.isRouteSessionActive && !viewModel.isJoystickSessionActive)
+            || ((viewModel.controlMode == .goTo || viewModel.controlMode == .multiGoTo)
+                && !viewModel.isRouteSessionActive && !viewModel.isJoystickSessionActive)
+    }
+
+    /// 多點前往。
+    private var isMultiGoToMode: Bool {
+        isGoToMode && viewModel.controlMode == .multiGoTo
+    }
+
+    /// 地圖上要不要顯示「選取中」的黃色圖釘（多點前往用編號圖釘，手繪時也不用）。
+    private var showsPendingPin: Bool {
+        !(isRouteMode || viewModel.isJoystickSessionActive || isMultiGoToMode || viewModel.isStandaloneFreehandEditing)
     }
 
     private var isRouteMode: Bool {
@@ -113,9 +137,10 @@ struct MapPickerView: View {
                     activeCoordinate: viewModel.activeMapCoordinate,
                     activeHeadingDegrees: viewModel.activeHeadingDegrees,
                     isSessionRunning: viewModel.snapshot.isRunning,
-                    pendingCoordinate: (isRouteMode || viewModel.isJoystickSessionActive) ? nil : viewModel.pendingMapCoordinate,
+                    pendingCoordinate: showsPendingPin ? viewModel.pendingMapCoordinate : nil,
                     routePolyline: viewModel.routeMapPolylineCoordinates,
                     routeWaypoints: viewModel.routeMapWaypointCoordinates,
+                    numberedWaypoints: viewModel.routeMapWaypointsNumbered,
                     showActivePin: !isRouteMode || viewModel.isRouteSessionActive || viewModel.routeStartPreviewCoordinate != nil,
                     isFreehandDrawing: viewModel.isFreehandDrawing,
                     freehandHeadCoordinate: viewModel.freehandContinuationHeadMapCoordinate,
@@ -144,9 +169,10 @@ struct MapPickerView: View {
                     activeCoordinate: viewModel.activeMapCoordinate,
                     activeHeadingDegrees: viewModel.activeHeadingDegrees,
                     isSessionRunning: viewModel.snapshot.isRunning,
-                    pendingCoordinate: (isRouteMode || viewModel.isJoystickSessionActive) ? nil : viewModel.pendingMapCoordinate,
+                    pendingCoordinate: showsPendingPin ? viewModel.pendingMapCoordinate : nil,
                     routePolyline: viewModel.routeMapPolylineCoordinates,
                     routeWaypoints: viewModel.routeMapWaypointCoordinates,
+                    numberedWaypoints: viewModel.routeMapWaypointsNumbered,
                     showActivePin: !isRouteMode || viewModel.isRouteSessionActive || viewModel.routeStartPreviewCoordinate != nil,
                     isFreehandDrawing: viewModel.isFreehandDrawing,
                     freehandHeadCoordinate: viewModel.freehandContinuationHeadMapCoordinate,
@@ -196,6 +222,8 @@ struct MapPickerView: View {
                 Group {
                     if viewModel.isFreehandDrawing && !viewModel.isRouteSessionActive {
                         compactFreehandDrawingCard
+                    } else if viewModel.isStandaloneFreehandEditing {
+                        standaloneFreehandCard
                     } else if isGoToMode {
                         goToControlCard
                     } else if isRouteMode {
@@ -289,6 +317,21 @@ struct MapPickerView: View {
                 RoutePaceSheet(viewModel: viewModel)
                     .presentationDetents([.fraction(0.56), .large])
                     .presentationDragIndicator(.visible)
+            case .tools:
+                ToolsSheet(
+                    viewModel: viewModel,
+                    onFreehand: { pendingPostPlacesAction = .startFreehand },
+                    onImportGPX: { pendingPostPlacesAction = .importGPX },
+                    onCooldown: { pendingPostPlacesAction = .openCooldown },
+                    onManualCoordinate: { pendingPostPlacesAction = .manualCoordinate },
+                    onExportPinGPX: { pendingPostPlacesAction = .exportPinGPX }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            case .cooldown:
+                CooldownSheet(viewModel: viewModel)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
             }
         }
         .onAppear {
@@ -333,6 +376,25 @@ struct MapPickerView: View {
         } message: {
             Text(L10n.tr("route.save.message"))
         }
+        .alert("存成收藏路線", isPresented: $showSaveFreehandAlert) {
+            TextField("輸入路線名稱", text: $saveFreehandName)
+            Button(L10n.tr("common.cancel"), role: .cancel) {}
+            Button(L10n.tr("common.save")) {
+                let name = saveFreehandName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if viewModel.finishStandaloneFreehand(saveAs: name.isEmpty ? defaultFreehandName : name) != nil {
+                    RelocTheme.hapticSuccess()
+                }
+                saveFreehandName = ""
+            }
+        } message: {
+            Text("存好以後可以在多點前往裡叫出來跑。")
+        }
+        .confirmationDialog("不存這條手繪路線？", isPresented: $showDiscardFreehandConfirm, titleVisibility: .visible) {
+            Button("不存，關掉手繪", role: .destructive) {
+                viewModel.cancelStandaloneFreehand()
+            }
+            Button(L10n.tr("common.cancel"), role: .cancel) {}
+        }
     }
 
     // MARK: - Top Search Bar & Status Row
@@ -357,12 +419,23 @@ struct MapPickerView: View {
             if let url = viewModel.exportFavoriteToGPX(fav) {
                 activeSheet = .share(SharedFileItem(url: url))
             }
+        case .openCooldown:
+            activeSheet = .cooldown
+        case .manualCoordinate:
+            activeSheet = .manualCoordinate
+        case .exportPinGPX:
+            if let url = viewModel.exportCurrentPinToGPX() {
+                activeSheet = .share(SharedFileItem(url: url))
+            }
+        case .startFreehand:
+            viewModel.beginStandaloneFreehand()
         }
     }
 
     private func presentGPXImporter() {
         RelocDocumentPicker.present(kind: .gpx) { url in
-            if viewModel.importGPXFile(from: url) {
+            // GPX 路線存成收藏，之後在多點前往叫出來跑。
+            if viewModel.importGPXToSavedRoutes(from: url) {
                 RelocTheme.hapticSuccess()
             }
         }
@@ -545,26 +618,19 @@ struct MapPickerView: View {
 
     private var modeTogglePill: some View {
         HStack(spacing: 3) {
-            // 搖桿模式先隱藏（程式碼保留，之後重排模式時再清掉）
-            ForEach(LocationControlMode.allCases.filter { $0 != .joystick }) { mode in
+            // 模式列：定格、單點前往、多點前往（軌跡、搖桿的程式碼保留，不顯示）
+            ForEach([LocationControlMode.fixed, .goTo, .multiGoTo]) { mode in
                 let selected = viewModel.controlMode == mode
-                // 前往模式正在移動（或規劃路線）時，要先中止才能換模式。
-                // 軌跡正在跑時也一樣，要先結束軌跡。
-                let locked = (viewModel.isGoToSessionActive && viewModel.goToPhase != .idle && mode != .goTo)
-                    || (viewModel.isRouteSessionActive && mode != .route)
+                // 前往移動中（含暫停、規劃路線中）要先中止才能換模式；手繪中、捷徑開的軌跡進行中也不能換。
+                let locked = (viewModel.isGoToSessionActive && viewModel.goToPhase != .idle && mode != viewModel.controlMode)
+                    || viewModel.isRouteSessionActive
+                    || viewModel.isJoystickSessionActive
+                    || viewModel.isStandaloneFreehandEditing
                 Button {
                     guard viewModel.controlMode != mode, !locked else { return }
                     RelocTheme.hapticLight()
                     withAnimation(.easeInOut(duration: 0.18)) {
-                        // 模擬中切換：不中斷連線，從目前位置接著用。
-                        if mode == .goTo, viewModel.switchRunningFixedSessionToGoTo() {
-                            return
-                        }
-                        if mode != .goTo, viewModel.isGoToSessionActive {
-                            viewModel.switchIdleGoToSessionToFixed()
-                            if mode == .fixed { return }
-                        }
-                        viewModel.controlMode = mode
+                        switchMode(to: mode)
                     }
                 } label: {
                     HStack(spacing: 5) {
@@ -595,6 +661,28 @@ struct MapPickerView: View {
         .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
     }
 
+    /// 切換模式。模擬中切換不中斷連線，從目前位置接著用。
+    private func switchMode(to mode: LocationControlMode) {
+        switch mode {
+        case .goTo, .multiGoTo:
+            if viewModel.isGoToSessionActive {
+                // 單點、多點共用同一個前往模擬，停著時直接換。
+                viewModel.controlMode = mode
+                return
+            }
+            if viewModel.switchRunningFixedSessionToGoTo(mode: mode) {
+                return
+            }
+            viewModel.controlMode = mode
+        default:
+            if viewModel.isGoToSessionActive {
+                viewModel.switchIdleGoToSessionToFixed()
+                return
+            }
+            viewModel.controlMode = mode
+        }
+    }
+
     private var rightControlDock: some View {
         VStack(spacing: 10) {
             MapHUDIconButton(systemName: "bookmark.fill") {
@@ -602,61 +690,15 @@ struct MapPickerView: View {
             }
             .accessibilityLabel(L10n.tr("places.title"))
 
-            Menu {
-                Section(L10n.tr("map.menu.source")) {
-                    ForEach(MapSource.allCases) { source in
-                        Button {
-                            viewModel.mapSource = source
-                        } label: {
-                            Label(source.shortTitle, systemImage: viewModel.mapSource == source ? "checkmark" : "globe")
-                        }
-                    }
-                }
-                if viewModel.mapSource == .appleNative {
-                    Section(L10n.tr("map.menu.style")) {
-                        ForEach(MapDisplayStyle.allCases) { style in
-                            Button {
-                                viewModel.mapStyle = style
-                            } label: {
-                                Label(style.title, systemImage: viewModel.mapStyle == style ? "checkmark" : "map")
-                            }
-                        }
-                    }
-                }
-                Section(L10n.tr("map.menu.coordinates")) {
-                    Button { activeSheet = .manualCoordinate } label: {
-                        Label(L10n.tr("map.menu.manual_input"), systemImage: "number")
-                    }
-                    if !viewModel.isRouteSessionActive {
-                        Button { presentGPXImporter() } label: {
-                            Label(L10n.tr("gpx.action.import"), systemImage: "square.and.arrow.down")
-                        }
-                    }
-                    Button {
-                        if isRouteMode && viewModel.plannedRoutePoints.count >= 2 {
-                            if let url = viewModel.exportCurrentRouteToGPX(suggestedName: defaultRouteSaveName) {
-                                activeSheet = .share(SharedFileItem(url: url))
-                            }
-                        } else if let url = viewModel.exportCurrentPinToGPX() {
-                            activeSheet = .share(SharedFileItem(url: url))
-                        }
-                    } label: {
-                        Label(L10n.tr("gpx.action.export"), systemImage: "square.and.arrow.up")
-                    }
-                }
-            } label: {
-                Image(systemName: "map.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: 42, height: 42)
-                    .contentShape(Circle())
+            // 工具：手繪、匯入 GPX、冷卻計時器（地圖來源改到設定裡調）
+            MapHUDIconButton(
+                systemName: "wrench.and.screwdriver.fill",
+                isActive: cooldownTimer.lastAction != nil,
+                activeColor: RelocTheme.amber
+            ) {
+                activeSheet = .tools
             }
-            .buttonStyle(.plain)
-            .tint(.primary)
-            .background(Circle().fill(.regularMaterial))
-            .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7))
-            .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
-            .accessibilityLabel(L10n.tr("map.menu.source"))
+            .accessibilityLabel("工具")
 
             MapHUDIconButton(systemName: viewModel.snapshot.isRunning ? "scope" : "location.fill") {
                 if viewModel.snapshot.isRunning {
@@ -767,6 +809,88 @@ struct MapPickerView: View {
             .buttonStyle(.plain)
         }
         .relocGlassCard(cornerRadius: 20, padding: 12)
+    }
+
+    /// 工具面板的手繪：停筆以後的卡片（續畫、重畫、存成收藏）。
+    private var standaloneFreehandCard: some View {
+        let hasDrawn = viewModel.plannedRoutePoints.count >= 2
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hasDrawn
+                         ? "手繪路線 · \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
+                         : "手繪路線")
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Text(hasDrawn ? "畫好就存成收藏，之後在多點前往叫出來跑" : "按「畫」開始在地圖上描路線")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if viewModel.canUndoFreehandRoute {
+                    routeMiniIconButton("arrow.uturn.backward") {
+                        viewModel.undoLastRouteWaypoint()
+                    }
+                }
+                if hasDrawn {
+                    routeMiniIconButton("arrow.counterclockwise") {
+                        viewModel.resetFreehandStrokeForRedraw()
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Button(hasDrawn ? L10n.tr("route.freehand.continue") : "畫") {
+                    RelocTheme.hapticLight()
+                    viewModel.beginFreehandDrawing(append: hasDrawn)
+                }
+                .font(.caption.weight(.bold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.secondary.opacity(0.16), in: Capsule())
+                .foregroundStyle(Color.primary)
+                .buttonStyle(.plain)
+
+                Button(L10n.tr("common.cancel")) {
+                    RelocTheme.hapticLight()
+                    if hasDrawn {
+                        showDiscardFreehandConfirm = true
+                    } else {
+                        viewModel.cancelStandaloneFreehand()
+                    }
+                }
+                .font(.caption.weight(.bold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.secondary.opacity(0.16), in: Capsule())
+                .foregroundStyle(Color.primary)
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 4)
+
+                Button("存成收藏") {
+                    RelocTheme.hapticLight()
+                    saveFreehandName = defaultFreehandName
+                    showSaveFreehandAlert = true
+                }
+                .font(.caption.weight(.bold))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(hasDrawn ? RelocTheme.emerald : Color.secondary.opacity(0.16), in: Capsule())
+                .foregroundStyle(hasDrawn ? Color.white : Color.secondary)
+                .buttonStyle(.plain)
+                .disabled(!hasDrawn)
+            }
+        }
+        .relocGlassCard(cornerRadius: 20, padding: 12)
+    }
+
+    /// 手繪存檔的預設名稱。
+    private var defaultFreehandName: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M/d HH:mm"
+        return "手繪 \(formatter.string(from: Date())) · \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
     }
 
     private var statusDotColor: Color {
@@ -1418,12 +1542,14 @@ struct MapPickerView: View {
         let isActive = viewModel.isGoToSessionActive
         let phase = viewModel.goToPhase
         let isIdle = !isActive || phase == .idle
+        let isMulti = isMultiGoToMode
         let liveProgress: TrajectoryProgress? = {
             guard isActive, phase == .moving,
                   let prog = viewModel.trajectoryProgress,
                   prog.legIndex == viewModel.goToActiveLegIndex else { return nil }
             return prog
         }()
+        let isPaused = liveProgress?.isPaused ?? false
 
         let cardInner = VStack(alignment: .leading, spacing: 10) {
             sheetGrabber
@@ -1446,7 +1572,20 @@ struct MapPickerView: View {
                     }
                 }
                 Spacer(minLength: 4)
-                if isActive && phase == .idle && viewModel.pendingLocation != nil {
+                if isMulti && isIdle {
+                    // 多點：返回鍵刪最後一個點、清除、叫出收藏路線
+                    if !viewModel.multiGoToPins.isEmpty || viewModel.multiGoToSavedRoute != nil {
+                        routeMiniIconButton("arrow.uturn.backward") {
+                            viewModel.undoLastMultiGoToPin()
+                        }
+                        routeMiniIconButton("trash", tint: RelocTheme.crimson) {
+                            viewModel.clearMultiGoToPlan()
+                        }
+                    }
+                    routeMiniIconButton("bookmark.fill", tint: RelocTheme.accent) {
+                        activeSheet = .places
+                    }
+                } else if !isMulti && isActive && phase == .idle && viewModel.pendingLocation != nil {
                     Button {
                         RelocTheme.hapticLight()
                         viewModel.clearPendingSelection()
@@ -1463,17 +1602,36 @@ struct MapPickerView: View {
                 }
             }
 
-            // 移動中的進度條
-            if let prog = liveProgress {
+            // 移動中的進度條（走一次才有意義）
+            if let prog = liveProgress, viewModel.goToActiveLoopMode == .once, prog.targetTotalDistanceMeters == nil {
                 ProgressView(value: prog.progress)
-                    .tint(RelocTheme.emerald)
+                    .tint(isPaused ? RelocTheme.amber : RelocTheme.emerald)
             }
 
-            // 路徑方式：貼路 / 直線
+            // 路徑方式：貼路 / 直線（收藏路線照原本的線走，不用選）
+            if !(isMulti && viewModel.multiGoToSavedRoute != nil) {
+                HStack(spacing: 6) {
+                    ForEach(GoToPathMode.allCases) { mode in
+                        goToChip(mode.title, selected: viewModel.goToPathMode == mode, disabled: !isIdle) {
+                            viewModel.goToPathMode = mode
+                        }
+                    }
+                }
+            }
+
+            // 迴圈：單點「走一次、來回」，多點「走一次、繞圈、來回」
             HStack(spacing: 6) {
-                ForEach(GoToPathMode.allCases) { mode in
-                    goToChip(mode.title, selected: viewModel.goToPathMode == mode, disabled: !isIdle) {
-                        viewModel.goToPathMode = mode
+                ForEach(goToLoopChoices(isMulti: isMulti), id: \.self) { loop in
+                    goToChip(
+                        goToLoopTitle(loop),
+                        selected: (isMulti ? viewModel.multiGoToLoopMode : viewModel.singleGoToLoopMode) == loop,
+                        disabled: !isIdle
+                    ) {
+                        if isMulti {
+                            viewModel.multiGoToLoopMode = loop
+                        } else {
+                            viewModel.singleGoToLoopMode = loop
+                        }
                     }
                 }
             }
@@ -1492,7 +1650,7 @@ struct MapPickerView: View {
             // 速度（移動中也可以調整）
             routeSpeedControlRow(liveSpeedMps: liveProgress?.currentSpeedMps)
 
-            // 擬真移動開關
+            // 擬真移動、停止目標與短暫停留
             HStack(spacing: 6) {
                 Button {
                     RelocTheme.hapticLight()
@@ -1511,6 +1669,23 @@ struct MapPickerView: View {
                 }
                 .buttonStyle(.plain)
 
+                Button {
+                    RelocTheme.hapticLight()
+                    activeSheet = .routeGoal
+                } label: {
+                    let hasGoal = viewModel.routeStopGoalKind != .none || viewModel.routeBriefStopsEnabled
+                    Text(goToGoalSummaryLabel)
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .background(hasGoal ? RelocTheme.accent.opacity(0.16) : Color.secondary.opacity(0.10), in: Capsule())
+                        .foregroundStyle(hasGoal ? RelocTheme.accent : .secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(!isIdle)
+                .opacity(isIdle ? 1.0 : 0.5)
+
                 Spacer(minLength: 2)
 
                 if let distMeters = viewModel.distanceFromRealLocationMeters {
@@ -1518,39 +1693,71 @@ struct MapPickerView: View {
                 }
             }
 
-            if let notice = viewModel.goToNotice, isActive {
-                Text(notice)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+            // 提示與狀態（包成一組，VStack 子項目不超過 10 個）
+            VStack(alignment: .leading, spacing: 10) {
+                if let notice = viewModel.goToNotice, isActive {
+                    Text(notice)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                goToStatusBanners
             }
-
-            goToStatusBanners
 
             // 主要按鈕
             HStack(spacing: 10) {
-                if isActive {
-                    if phase == .idle {
-                        RelocPrimaryButton(
-                            title: L10n.tr("goto.button.go"),
-                            systemImage: "",
-                            gradient: RelocTheme.emeraldGradient,
-                            disabled: !viewModel.canGoToPendingDestination
-                        ) {
-                            viewModel.goToPendingDestination()
-                        }
-                    } else {
-                        RelocPrimaryButton(
-                            title: L10n.tr("goto.button.halt"),
-                            systemImage: "",
-                            gradient: LinearGradient(
-                                colors: [RelocTheme.amber, Color(red: 0.85, green: 0.48, blue: 0.08)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        ) {
-                            viewModel.haltGoTo()
-                        }
+                if isActive && phase == .moving {
+                    // 移動中：暫停（停在原地）/ 繼續（照原路線走）、中止（取消路線）
+                    RelocPrimaryButton(
+                        title: isPaused ? "繼續" : "暫停",
+                        systemImage: isPaused ? "play.fill" : "pause.fill",
+                        gradient: isPaused ? RelocTheme.emeraldGradient : RelocTheme.accentGradient
+                    ) {
+                        viewModel.toggleGoToPause()
+                    }
+                    RelocPrimaryButton(
+                        title: L10n.tr("goto.button.halt"),
+                        systemImage: "xmark",
+                        gradient: LinearGradient(
+                            colors: [RelocTheme.amber, Color(red: 0.85, green: 0.48, blue: 0.08)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    ) {
+                        viewModel.abortGoTo()
+                    }
+                } else if isActive && phase == .planning {
+                    RelocPrimaryButton(
+                        title: L10n.tr("goto.button.halt"),
+                        systemImage: "",
+                        gradient: LinearGradient(
+                            colors: [RelocTheme.amber, Color(red: 0.85, green: 0.48, blue: 0.08)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    ) {
+                        viewModel.abortGoTo()
+                    }
+                } else if isMulti {
+                    // 多點：停著時按「出發」（模擬中從目前位置出發，還沒模擬就從第 1 點開始）
+                    RelocPrimaryButton(
+                        title: viewModel.multiGoToSavedRoute != nil
+                            ? "飛到起點並出發"
+                            : (viewModel.snapshot.isRunning ? "從目前位置出發" : "出發"),
+                        systemImage: "",
+                        gradient: RelocTheme.emeraldGradient,
+                        disabled: !viewModel.canStartMultiGoTo
+                    ) {
+                        viewModel.startMultiGoTo()
+                    }
+                } else if isActive {
+                    RelocPrimaryButton(
+                        title: L10n.tr("goto.button.go"),
+                        systemImage: "",
+                        gradient: RelocTheme.emeraldGradient,
+                        disabled: !viewModel.canGoToPendingDestination
+                    ) {
+                        viewModel.goToPendingDestination()
                     }
                 } else if viewModel.snapshot.isRunning {
                     RelocPrimaryButton(
@@ -1593,6 +1800,55 @@ struct MapPickerView: View {
         }
     }
 
+    private func goToLoopChoices(isMulti: Bool) -> [RouteLoopMode] {
+        isMulti ? [.once, .loop, .roundTrip] : [.once, .roundTrip]
+    }
+
+    private func goToLoopTitle(_ loop: RouteLoopMode) -> String {
+        switch loop {
+        case .once: return "走一次"
+        case .loop: return "繞圈"
+        case .roundTrip: return "來回"
+        }
+    }
+
+    /// 停止目標與短暫停留的簡短說明（按下去打開設定）。
+    private var goToGoalSummaryLabel: String {
+        var parts: [String] = []
+        switch viewModel.routeStopGoalKind {
+        case .none:
+            parts.append("不設停止")
+        case .distance:
+            parts.append(String(format: "走 %.1f km 停", viewModel.routeTargetDistanceKm))
+        case .laps:
+            parts.append("\(viewModel.routeTargetLaps) 圈停")
+        }
+        if viewModel.routeBriefStopsEnabled {
+            parts.append("短暫停留")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 移動中顯示：走一次顯示剩餘距離，迴圈顯示第幾圈、走了多遠。
+    private func goToMovingSubtitle(_ prog: TrajectoryProgress) -> String {
+        let pausedPrefix = prog.isPaused ? "已暫停 · " : ""
+        if viewModel.goToActiveLoopMode == .once && prog.targetTotalDistanceMeters == nil {
+            let remaining = max(0.0, prog.totalDistanceMeters - prog.traveledMeters)
+            return pausedPrefix + L10n.format("goto.subtitle.moving", RouteGeometry.formatDistance(remaining))
+        }
+        var text = pausedPrefix + "已走 \(RouteGeometry.formatDistance(prog.cumulativeTraveledMeters))"
+        if let goal = prog.targetTotalDistanceMeters {
+            text += " / \(RouteGeometry.formatDistance(goal))"
+        }
+        if viewModel.goToActiveLoopMode != .once {
+            text += " · 第 \(prog.lapCount) 圈"
+            if let laps = prog.targetLaps {
+                text += " / \(laps)"
+            }
+        }
+        return text
+    }
+
     /// 前往模式用的純文字選項按鈕。
     private func goToChip(
         _ title: String,
@@ -1619,6 +1875,9 @@ struct MapPickerView: View {
     }
 
     private var goToHeaderTitle: String {
+        if isMultiGoToMode {
+            return multiGoToHeaderTitle
+        }
         guard viewModel.isGoToSessionActive else {
             if viewModel.snapshot.isRunning {
                 return L10n.tr("goto.notice.other_session")
@@ -1629,13 +1888,16 @@ struct MapPickerView: View {
         case .planning:
             return L10n.tr("goto.title.planning")
         case .moving:
-            return L10n.tr("goto.title.moving")
+            return viewModel.trajectoryProgress?.isPaused == true ? "已暫停" : L10n.tr("goto.title.moving")
         case .idle:
             return viewModel.pendingLocation != nil ? viewModel.selectedPlaceName : L10n.tr("goto.title.idle")
         }
     }
 
     private var goToHeaderSubtitle: String {
+        if isMultiGoToMode {
+            return multiGoToHeaderSubtitle
+        }
         guard viewModel.isGoToSessionActive else {
             return viewModel.snapshot.isRunning ? "" : L10n.tr("goto.subtitle.pick_start")
         }
@@ -1645,8 +1907,7 @@ struct MapPickerView: View {
         case .moving:
             guard let prog = viewModel.trajectoryProgress,
                   prog.legIndex == viewModel.goToActiveLegIndex else { return "" }
-            let remaining = max(0.0, prog.totalDistanceMeters - prog.traveledMeters)
-            return L10n.format("goto.subtitle.moving", RouteGeometry.formatDistance(remaining))
+            return goToMovingSubtitle(prog)
         case .idle:
             if let pending = viewModel.pendingLocation,
                let here = viewModel.trajectoryProgress?.currentLocation {
@@ -1660,6 +1921,50 @@ struct MapPickerView: View {
             }
             return L10n.tr("goto.subtitle.idle")
         }
+    }
+
+    private var multiGoToHeaderTitle: String {
+        if viewModel.isGoToSessionActive {
+            switch viewModel.goToPhase {
+            case .planning:
+                return L10n.tr("goto.title.planning")
+            case .moving:
+                return viewModel.trajectoryProgress?.isPaused == true ? "已暫停" : "多點前往中"
+            case .idle:
+                break
+            }
+        }
+        if let route = viewModel.multiGoToSavedRoute {
+            return route.name
+        }
+        let count = viewModel.multiGoToPins.count
+        return count == 0 ? "點地圖放圖釘" : "已排 \(count) 個點"
+    }
+
+    private var multiGoToHeaderSubtitle: String {
+        if viewModel.isGoToSessionActive, viewModel.goToPhase == .moving,
+           let prog = viewModel.trajectoryProgress,
+           prog.legIndex == viewModel.goToActiveLegIndex {
+            return goToMovingSubtitle(prog)
+        }
+        if viewModel.isGoToSessionActive, viewModel.goToPhase == .planning {
+            return viewModel.goToPathMode.title
+        }
+        if let route = viewModel.multiGoToSavedRoute {
+            return "收藏路線 · \(RouteGeometry.formatDistance(route.totalDistanceMeters)) · 出發時先飛到起點"
+        }
+        let count = viewModel.multiGoToPins.count
+        let maxPins = RelocViewModel.multiGoToMaxPins
+        if count == 0 {
+            return "依序點地圖，最多 \(maxPins) 個點；也可以叫出收藏路線"
+        }
+        if count >= maxPins {
+            return "已經 \(maxPins) 個點（上限）"
+        }
+        if !viewModel.snapshot.isRunning && count < 2 {
+            return "\(count)/\(maxPins) · 還沒模擬時第 1 點是起點，至少要 2 個點"
+        }
+        return "\(count)/\(maxPins) · 照順序走過每個點"
     }
 
     @ViewBuilder
@@ -2687,9 +2992,22 @@ struct MapPickerView: View {
             dismissSearchOverlay()
             return
         }
+        // 手繪時點地圖沒有反應。
+        if viewModel.isStandaloneFreehandEditing {
+            return
+        }
         if isGoToMode {
             // 移動中或規劃路線中點地圖完全沒有反應，要等到達或按「中止」。
             if viewModel.isGoToSessionActive && viewModel.goToPhase != .idle {
+                return
+            }
+            if isMultiGoToMode {
+                // 多點前往：點一下就放一個編號圖釘。
+                if viewModel.addMultiGoToPin(fromMapCoordinate: coord) {
+                    RelocTheme.hapticLight()
+                } else {
+                    RelocTheme.hapticMedium()
+                }
                 return
             }
             RelocTheme.hapticLight()
@@ -2856,7 +3174,9 @@ struct MapPickerView: View {
                     cameraTarget = last
                 }
             }
-        } else if viewModel.isJoystickSessionActive || viewModel.isRouteSessionActive {
+        } else if viewModel.isJoystickSessionActive || viewModel.isRouteSessionActive
+                    || isMultiGoToMode || viewModel.isStandaloneFreehandEditing {
+            // 多點前往、手繪：搜尋只移動地圖，到了再點地圖放圖釘或畫線。
             let wgs: CLLocationCoordinate2D
             if !result.isPureWGS84 && viewModel.gcj02CorrectionEnabled {
                 let iso = result.isoCountryCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -3320,6 +3640,8 @@ private struct InteractiveMKMapView: UIViewRepresentable {
     let pendingCoordinate: CLLocationCoordinate2D?
     var routePolyline: [CLLocationCoordinate2D] = []
     var routeWaypoints: [CLLocationCoordinate2D] = []
+    /// 路線圖釘全部標數字（多點前往），不分起點、終點。
+    var numberedWaypoints: Bool = false
     var showActivePin: Bool = true
     var isFreehandDrawing: Bool = false
     var freehandHeadCoordinate: CLLocationCoordinate2D? = nil
@@ -3382,7 +3704,7 @@ private struct InteractiveMKMapView: UIViewRepresentable {
             context.coordinator.activeAnnotation = activeAnn
         }
 
-        context.coordinator.syncRoute(on: mapView, polyline: routePolyline, waypoints: routeWaypoints, isRunning: isSessionRunning)
+        context.coordinator.syncRoute(on: mapView, polyline: routePolyline, waypoints: routeWaypoints, numbered: numberedWaypoints, isRunning: isSessionRunning)
 
         let region = MKCoordinateRegion(
             center: activeCoordinate,
@@ -3481,7 +3803,7 @@ private struct InteractiveMKMapView: UIViewRepresentable {
             context.coordinator.pendingAnnotation = nil
         }
 
-        context.coordinator.syncRoute(on: mapView, polyline: routePolyline, waypoints: routeWaypoints, isRunning: isSessionRunning)
+        context.coordinator.syncRoute(on: mapView, polyline: routePolyline, waypoints: routeWaypoints, numbered: numberedWaypoints, isRunning: isSessionRunning)
 
         if let target = cameraTarget {
             let region = MKCoordinateRegion(
@@ -3737,6 +4059,7 @@ private struct InteractiveMKMapView: UIViewRepresentable {
             on mapView: MKMapView,
             polyline: [CLLocationCoordinate2D],
             waypoints: [CLLocationCoordinate2D],
+            numbered: Bool = false,
             isRunning: Bool
         ) {
             let polySig = Self.polylineSignature(for: polyline)
@@ -3754,7 +4077,8 @@ private struct InteractiveMKMapView: UIViewRepresentable {
                 }
             }
 
-            let wpSig = waypoints.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) }.joined(separator: ";")
+            let wpCoords: String = waypoints.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) }.joined(separator: ";")
+            let wpSig: String = (numbered ? "n|" : "r|") + wpCoords
             if wpSig != lastWaypointsSignature {
                 lastWaypointsSignature = wpSig
                 if !routeWaypointAnnotations.isEmpty {
@@ -3764,7 +4088,10 @@ private struct InteractiveMKMapView: UIViewRepresentable {
                 for (idx, coord) in waypoints.enumerated() {
                     let role: RoutePinAnnotation.Role
                     let title: String
-                    if idx == 0 {
+                    if numbered {
+                        role = .via(idx + 1)
+                        title = "第 \(idx + 1) 點"
+                    } else if idx == 0 {
                         role = .start
                         title = L10n.tr("route.pin.start")
                     } else if idx == waypoints.count - 1 {
@@ -3929,6 +4256,15 @@ private struct RouteGoalSheet: View {
     private let distancePresets: [Double] = [1.0, 2.0, 3.0, 5.0, 10.0]
     private let lapPresets: [Int] = [2, 3, 5, 8, 10]
 
+    /// 目前模式用的迴圈方式（前往模式各自記，軌跡模式用自己的）。
+    private var activeLoopMode: RouteLoopMode {
+        switch viewModel.controlMode {
+        case .multiGoTo: return viewModel.multiGoToLoopMode
+        case .goTo: return viewModel.singleGoToLoopMode
+        default: return viewModel.routeLoopMode
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -4007,7 +4343,7 @@ private struct RouteGoalSheet: View {
                     } header: {
                         Text(L10n.tr("route.goal.laps.header"))
                     } footer: {
-                        if viewModel.routeLoopMode == .once {
+                        if activeLoopMode == .once {
                             Text(L10n.tr("route.goal.laps.once_hint"))
                                 .foregroundStyle(RelocTheme.amber)
                         }

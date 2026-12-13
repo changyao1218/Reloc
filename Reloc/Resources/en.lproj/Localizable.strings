@@ -448,7 +448,8 @@
 "Locate at (${latitude}, ${longitude})" = "Locate at (${latitude}, ${longitude})";
 
 /* 前往模式 (Go To) */
-"mode.goto" = "Go To";
+"mode.goto" = "Single";
+"mode.multigoto" = "Multi-stop";
 "goto.path.road" = "Roads";
 "goto.path.straight" = "Straight";
 "goto.button.set_start" = "Set Start";
