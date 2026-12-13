@@ -30,7 +30,7 @@ public enum LocationControlMode: String, CaseIterable, Codable, Identifiable, Se
         switch self {
         case .fixed: return "mappin.circle.fill"
         case .goTo: return "figure.walk"
-        case .multiGoTo: return "point.3.connected.trianglepath.dotted"
+        case .multiGoTo: return "signpost.right.fill"
         case .route: return "point.filled.topleft.down.curvedto.point.bottomright.up"
         case .joystick: return "gamecontroller.fill"
         }
